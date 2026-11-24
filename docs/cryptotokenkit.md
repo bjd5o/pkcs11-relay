@@ -259,6 +259,7 @@ Approval fatigue gets worse: Mail alone asks on a timer while a signed message i
 | Notifications on the Mac (2026-11-23) | The app posts them, so it must be running; if it isn't, the request expires |
 | Mail's draft signatures (2026-11-23) | Accepted for now: each draft autosave asks for its own approval, and nothing is designed around it |
 | The Mac gate step (2026-11-23) | A real `ssh` login with hw-auth through `ssh-keychain`'s Secure Key route, with the `sk-ecdsa` line on the gate's test server, plus a denial. Everyday `ssh` uses the PKCS#11 provider and the plain ECDSA line |
+| `accepts_digest` after the prototype (2026-11-23) | Keep it in the first build, although Mail and `ssh` turned out not to need it on a `sign` key |
 | Inverting the hand-off (the extension runs the card operation) | Not for now: the extension can't reach an NFC YubiKey, would need the PIN on iOS, and would need an approval gate other callers can't race. Kept as a later option for USB on the Mac (Still open) |
 
 ## Still open
@@ -270,7 +271,6 @@ Approval fatigue gets worse: Mail alone asks on a timer while a signed message i
 - **Falling back to the relay** when a local request isn't answered, or a "send to another approver" button: not for now.
 - **Returning to the calling app on iOS** automatically: no public API exists. The private one is ruled out.
 - **Approver rate limits.** The spec has each approver enforce a per-client limit; no code does (2026-11-23). Local requests never pass the relay's limits, so build it in this phase.
-- **Whether `accepts_digest` is needed.** Mail uses a message algorithm and `ssh` uses `auth` keys; TLS is untested. In the spec as decided; worth revisiting before it is built.
 - **Pairing the extension off the relay's allowed networks** isn't possible (`POST /v1/clients/pending`).
 - **Why a Mac notification posted by the extension doesn't open the app**: `usernoted` couldn't match its source to a launchable app, in every logged click, including with a single registered build.
 - **iOS 26 NFC smart-card slots** (`createNFCSlot`, `TKSmartCardTokenRegistrationManager`): the system may be able to drive NFC, and perhaps the PIN, itself. That would reopen the inverted hand-off and the system PIN prompt. Tried on 2026-11-23 (P9): the slot opened without an error and the system removed it within 2 to 3 s, each time, before any card was detected. Cause unknown, so this says nothing about whether it can work. Not pursued further for now; the app's own NFC path stays.
