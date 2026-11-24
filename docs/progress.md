@@ -141,7 +141,7 @@ Found during the gates; out of scope for the MVP.
 - [x] Design and Brian's decisions (2026-11-20, 2026-11-23)
 - [x] Prototype (`prototypes/ctk`, results in its README), stopped by Brian on 2026-11-23. On the iPhone the hand-off, a locked phone, a held relay connection, the Secure Enclave client key and keys without certificates work; on the Mac the hand-off, `ssh-keygen` signing and Mail work. Not tested: the iPad, an `ssh` login, key exchange, the Mac's locked-screen, network and biometric checks. iOS Mail offered no certificate and iOS 26 NFC never reached a card, both for unknown reasons
 - [x] Spec and wire-format text, approved by Brian (2026-11-23)
-- [ ] Implementation (plan: `docs/keychain-extension-plan.md`, draft for Brian)
+- [ ] Implementation (plan: `docs/keychain-extension-plan.md`, defaults accepted 2026-11-23)
 
 ## Client grants (design `docs/client-grants.md`, approved 2026-11-18)
 

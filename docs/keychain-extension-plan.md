@@ -1,6 +1,6 @@
 # Keychain extension: implementation plan
 
-Status: **draft for Brian's review (2026-11-23).** No code yet.
+Status: **defaults accepted by Brian (2026-11-23).** No code yet.
 
 This is the work breakdown for the phase after milestone 7. `docs/spec.md` and `docs/wire-format.md` are the source of truth. `docs/cryptotokenkit.md` holds the design's reasons and decisions, and `prototypes/ctk/README.md` what was tried on devices. This file sets the order, defaults for what they leave open, the tests and the gate.
 
@@ -41,7 +41,7 @@ Move the client side out of `relay-pkcs11` with **no change in behavior**: relay
 
 ### 2. Approver rate limit
 
-In `relay-approver`, per client, before a request is shown, for relayed and local requests alike. Over the limit: a signed denial with reason `policy`, logged once per minute. Default: 10 requests a minute and 4 waiting (Decision 1). Counts live in memory.
+In `relay-approver`, per client, before a request is shown, for relayed and local requests alike. Over the limit: a signed denial with reason `policy`, logged once per minute. 10 requests a minute and 4 waiting (Decision 1). Counts live in memory.
 
 ### 3. Manifest fields and `add-certificate`
 
@@ -110,12 +110,12 @@ On Brian's hardware, against the `gate-m5` relay with a fresh database and a re-
 
 None new. `x509-cert`, `rustls-webpki`, `p256`, `p384` and `ureq` are pinned already; `relay-client` gets a subset of `relay-pkcs11`'s.
 
-## Decisions for Brian
+## Decisions (Brian, 2026-11-23)
 
-1. **Rate limit:** 10 requests a minute and 4 waiting per client, denied with `policy`? Mail's draft saves are about 2 a minute.
-2. **Liveness:** a mark older than 5 s is dead? Shorter refuses a slow phone's request; longer lets a gone caller's request live.
-3. **Pairing away from home:** the extension can pair only from the relay's allowed networks. Accept that for now (default), or let an enrolled device's admin key vouch for its own extension's pairing from anywhere, which changes the wire format?
-4. **Where it runs:** iPhone, iPad and Mac together, or iPhone and Mac first (default: together; the iPad is the least tested)?
+1. **Rate limit:** 10 requests a minute and 4 waiting per client; beyond that a signed denial with reason `policy`. Mail's draft saves are about 2 a minute.
+2. **Liveness:** a mark older than 5 s is dead.
+3. **Pairing:** the extension pairs only from the relay's allowed networks, for now. Letting an enrolled device's admin key vouch for its own extension from anywhere would change the wire format.
+4. **Devices:** iPhone, iPad and Mac together.
 
 ## Risks
 
