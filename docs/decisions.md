@@ -304,3 +304,13 @@ Decision (Brian): Intel Macs aren't supported. The provider ships for Apple sili
 
 Context: the milestone 7 plan vendored the OASIS PKCS#11 3.1 headers. OASIS has since published 3.2 headers in the same repository.
 Decision (Brian): vendor 3.2, pinned to a commit (`1d5e40e`, 2025-10-22), because the published 3.2 headers changed after their release. The provider still fills the 2.40 `CK_FUNCTION_LIST`, which 3.2 keeps unchanged, so callers see the same ABI; 3.2's additions (`CK_FUNCTION_LIST_3_2`, key encapsulation, post-quantum mechanisms) are declared but not implemented. Source and hashes are in `apps/apple/Provider/include/README.md`.
+
+## 2026-11-23: Keychain extension, spec and wire format
+
+Context: `docs/cryptotokenkit.md` and its prototype. The spec and wire-format text adds the extension, `keys[].certificates`, `keys[].accepts_digest`, `POST /v1/audit/local`, its failure table and a phase after milestone 7.
+Decision (Brian): approved as drafted. Details settled in the draft:
+- Certificates are at most 4 per key and 2 KiB each, which keeps a full manifest under its 1 MiB limit.
+- The client id is `<device-id>-keychain`, so a device id over 55 characters can't turn the extension on.
+- An RSA `sign` key with `accepts_digest` takes only a SHA-256, SHA-384 or SHA-512 DigestInfo.
+- A local audit post is accepted up to 7 days after its request expired. It isn't accepted for a client with no grant for the key, so those denials aren't logged at the relay.
+- Verifiers from before the new manifest fields reject a manifest that uses them, so everything is updated first.
