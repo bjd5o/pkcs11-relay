@@ -113,8 +113,8 @@ and fingerprint `sha256:d2d3e0fc4b057ee2319854654ec5747eb63a3395343c3d9010afaddb
 | `sign` | P-256 | `CKM_ECDSA_SHA256` | `sign` | full message, 1–32 768 bytes | `r ‖ s`, 64 bytes |
 | `sign` | P-384 | `CKM_ECDSA_SHA384` | `sign` | full message, 1–32 768 bytes | `r ‖ s`, 96 bytes |
 | `sign`, `auth` | Ed25519 | `CKM_EDDSA` (pure Ed25519; no prehash, no context) | `sign` | full message, 1–32 768 bytes | 64-byte signature |
-| `auth` | RSA | `CKM_RSA_PKCS` | `sign` | caller's data as given to `C_Sign` (normally a DigestInfo), 1 to *k*−11 bytes | PKCS#1 v1.5 signature, modulus length |
-| `auth` | P-256, P-384 | `CKM_ECDSA` | `sign` | digest as given to `C_Sign`, 1–64 bytes (truncated or left-padded to the field size) | `r ‖ s`, 64 or 96 bytes |
+| `auth`; `sign` with `accepts_digest` | RSA | `CKM_RSA_PKCS` | `sign` | caller's data as given to `C_Sign` (normally a DigestInfo; for a `sign` key it must be a SHA-256, SHA-384 or SHA-512 DigestInfo), 1 to *k*−11 bytes | PKCS#1 v1.5 signature, modulus length |
+| `auth`; `sign` with `accepts_digest` | P-256, P-384 | `CKM_ECDSA` | `sign` | digest as given to `C_Sign`, 1–64 bytes (truncated or left-padded to the field size) | `r ‖ s`, 64 or 96 bytes |
 | `encrypt` | RSA | `CKM_RSA_PKCS_OAEP` | `decrypt` | ciphertext, exactly *k* bytes | plaintext |
 | `encrypt` | P-256, P-384, X25519 | `CKM_ECDH1_DERIVE` | `derive` | the peer public key: an uncompressed point (65 or 97 bytes) or the 32-byte X25519 key, checked to be on the curve | the derived key, `out_len` bytes: `CKD_NULL` keeps the leading bytes of the shared secret; `CKD_SHA256_KDF` is ANSI X9.63 with SHA-256 over the secret and `shared_data`. An all-zero shared secret is refused |
 
@@ -122,7 +122,7 @@ The approver runs the card's ECDH (PIV `GENERAL AUTHENTICATE`, tag `85`) and the
 
 *k* is the modulus length in bytes. Multi-part signing (`C_SignUpdate`) buffers locally and sends the concatenated message once. A message over 32 768 bytes is refused locally with `CKR_DATA_LEN_RANGE` **[proposal: the limit keeps the request inside the relay's 64 KiB body cap]**.
 
-For the MVP, OAEP takes only `hash = "sha256"` and `mgf = "mgf1-sha256"`. Any other combination, or a label over 256 bytes, is refused locally with `CKR_MECHANISM_PARAM_INVALID`. A mechanism outside the key's row is refused with `CKR_MECHANISM_INVALID`, and an `op` outside the key's role with `CKR_KEY_FUNCTION_NOT_PERMITTED` (Failure handling table). The approver repeats every one of these checks against its own copy of the manifest.
+For the MVP, OAEP takes only `hash = "sha256"` and `mgf = "mgf1-sha256"`. Any other combination, or a label over 256 bytes, is refused locally with `CKR_MECHANISM_PARAM_INVALID`. A mechanism outside the key's row is refused with `CKR_MECHANISM_INVALID`, and an `op` outside the key's role with `CKR_KEY_FUNCTION_NOT_PERMITTED` (Failure handling table). The approver repeats every one of these checks against its own copy of the manifest: a digest mechanism on a `sign` key without `accepts_digest` (§9.2) is a signed denial with reason `policy`.
 
 ## 4. Request envelope
 
@@ -458,7 +458,11 @@ The signature is checked **before** any JSON parsing. Rules for it:
 | `keys[].token` | string | 1–32 bytes UTF-8 (the `CK_TOKEN_INFO.label` limit); groups keys into slots |
 | `keys[].algorithm` | string | §2; must match `public_key` and be allowed for `role` |
 | `keys[].public_key` | string | base64 DER SPKI (§2); `fingerprint` must equal `fingerprint(public_key)` |
+| `keys[].certificates` | array, optional | Only with role `sign`, `auth` or `encrypt`. 1–4 base64 DER X.509 certificates, each at most 2 KiB DER, no duplicates; the first (the leaf) has a SubjectPublicKeyInfo equal to `public_key` byte for byte. Each must parse. Validity dates, issuers and signatures are not checked here, so an expired certificate doesn't invalidate the manifest. Clients other than the keychain extension ignore it |
+| `keys[].accepts_digest` | bool, optional | Only with role `sign` and an RSA, P-256 or P-384 key. Absent means false (§3) |
 | `keys[].hardware_attestation` | object, optional | `{"format": "yubikey-piv", "chain": [base64 DER, …]}`: 2–4 certificates, leaf first, root excluded, each at most 2 KiB DER; any other `format` is rejected. Verified per §9.4 |
+
+A verifier from before `certificates` and `accepts_digest` rejects a manifest that uses either, as an unknown field: update every provider, approver and relay first.
 
 Parsing is strict: unknown fields, duplicate JSON object keys, non-integer numbers, and integers outside 0–2⁶⁴−1 are all rejected.
 
@@ -523,6 +527,7 @@ These are not signed messages: the relay is untrusted and every field is a hint.
 | `GET /v1/devices` | a registered device (admin key) | → `{"devices": [{"device_id", "device_key", "attestation", "keys": [{"public_key", "token"}], "push_kind", "last_seen"}]}`. `push_kind` only, never a push token or topic. |
 | `POST /v1/devices` | the auth key in the body, or else the device key | `{"device_id", "device_key", "attestation", "keys": [{"public_key", "token"}], "push": {"kind": "none"} \| {"kind": "ntfy", "topic"} \| {"kind": "apns", "token"}, "auth_key"?, "auth_key_sig"?, "admin_key"?, "admin_key_sig"?, "setup_link"?}` → `204`. `setup_link` is required for a device id the relay does not hold (also after revocation) and checked per §11.3, with 400 `SetupLinkInvalid` / `SetupLinkWrongSigner` / `SetupLinkSignatureInvalid` / `SetupLinkExpired` / `SetupLinkWrongDevice` / `SetupLinkUsed` / `SetupLinkRequired`; 400 `BadAuthKey` when the binding (§8.4) does not verify, and 400 `BadAdminKey` for the admin-key binding (§8.5); 403 `DeviceRevoked` when `device_key`'s fingerprint is in the manifest's `revoked_devices`. A device id stays bound to its first key until `relay-server admin devices revoke`. The relay checks that the attestation decodes and names this device and key. When it has a valid manifest it also checks that one of the manifest's `attest` keys signed it (§5.1 steps 1–3, `verify_attestation_signer`; not the window, so an expired device can re-register after renewing), and rejects a failure with 400 `AttestationInvalid`. Clients check it again either way. |
 | (APNs) | the relay | To a device registered with `{"kind": "apns", "token"}`: HTTP/2 POST `/3/device/<token>` with an ES256 provider token (refreshed every 30 minutes), `apns-push-type: alert`, `apns-priority: 10`, `apns-expiration` = now + the relay's max TTL, and the fixed body `{"aps":{"alert":{"title":"Relay Approver","body":"1 pending request"},"sound":"default"}}`. On 410, or 400 `BadDeviceToken` / `DeviceTokenNotForTopic`, the relay forgets that device's token. |
+| `POST /v1/audit/local` | a registered device (relay-auth key) | `{"request", "response"}` (base64 CBOR, §4 and §6) → `204`. The relay checks the request's client signature, that the client is paired, not revoked, and granted the key, and the response's device signature, `request_hash` and `req_id`; the response's device key must be the caller's. `expires_at` may have passed (a queued post) but not by more than 7 days. 400 `LocalAuditInvalid`; 403 `ClientRevoked`, `DeviceRevoked`, `KeyNotApproved`; 409 `DuplicateRequestId` for a `req_id` already pending or logged. Logged as event `local_response`: in full for `op` `sign`, hashes only for `decrypt` and `derive`. Never queued or routed. |
 | `GET /v1/devices/{id}/pending?wait=N` | that device | → `{"requests": [envelope], "grants": [grant], "revocations": [revocation], "pairings": [{"client_id", "public_key", "fingerprint", "host", "code", "received_at"}]}`. `grants` holds the latest stored grant for each client with a request in `requests`; `revocations` holds every live revocation (§12.3). Both are base64 CBOR. |
 | `GET /v1/devices/{id}/ws` | that device (headers on the upgrade) | WebSocket. The relay sends `{"type": "pending"}` when there may be something to fetch. |
 

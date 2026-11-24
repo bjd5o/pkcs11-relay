@@ -216,6 +216,7 @@ The relay is a mailbox, a doorbell and a directory: it queues signed requests, w
 - **Ring the doorbell.** Send a content-free push ("1 pending request") to every device advertising the requested key, through APNs, FCM, ntfy or Web Push. The first response wins; the request is withdrawn from the other devices.
 - **Deliver.** Pass the device-signed response and its attestation to the client's open long-poll or WebSocket, then delete the request.
 - **Limit and log.** Rate-limit per client and per device. The audit log records every request's metadata (client, host, purpose, key, mechanism, input hash) next to its outcome. Sign requests and their device-signed responses are kept in full. For decrypts and key agreement it keeps only hashes of the request and response, never their bytes: the content of a confidentiality operation stays in RAM.
+- **Log local approvals.** Accept, from an approver, the signed request and response of an operation it approved for its own device's keychain client without the relay. Check both as if it had carried them, and that the device posting is the one that signed the response; then log them under the same rule as relayed operations. An approver that never posts one leaves a gap: the log is a record of what the relay was told.
 - **Lose nothing that matters on restart.** Registries persist; pending requests may be lost, and clients simply fail or retry.
 
 **API** (HTTPS, JSON)
@@ -236,6 +237,7 @@ The relay is a mailbox, a doorbell and a directory: it queues signed requests, w
 | `POST /v1/devices` | Approver app | Register or update a device: device key, attestation, operable keys, push token; for a device id the relay does not hold, the signed setup link |
 | `GET /v1/devices/{id}/pending` | Approver app | Fetch pending requests (each with its client's grant), pairings and live revocations after a push |
 | `POST /v1/requests/{id}/response` | Approver app | Return the signed response: approval, denial or error |
+| `POST /v1/audit/local` | Approver app | Record a request it answered locally, with its response |
 
 **Configuration**
 
@@ -277,13 +279,19 @@ The approver app is the only place a request becomes an operation: it checks who
   - the per-client rate limit is not exceeded.
 
   Anything that fails is denied with a signed reason and logged, and the app shows the reason. A lapsed grant is not a failure, nor is a client this device has not accepted yet: the request is shown with the renewal notice, the first-request notice, or both.
-- **Show an approval screen.** Client name, host, purpose text, key label and role, operation and time remaining. For `sign` keys, hash the message itself, decode it by type and show its fields; sign only the digest the app computed.
+- **Show an approval screen.** Client name, host, purpose text, key label and role, operation and time remaining. For `sign` keys, hash the message itself, decode it by type and show its fields; sign only the digest the app computed. When the input is a digest (an `auth` key, or a `sign` key whose manifest entry sets `accepts_digest`), show it in full as hex with its algorithm where that is known, and say that the content can't be shown. For a keychain client, say that the app asking is unknown.
 - **Authenticate to the key.** Collect the PIN in the app and send `VERIFY` (or let CryptoTokenKit prompt). Touch happens here too if the key's policy requires it.
 - **Run the operation and fix up formats.** PIV keys do raw RSA, so the app adds or removes padding around the card operation:
   - decrypt: raw RSA on the card, then OAEP-decode the result;
   - RSA sign: build the DigestInfo and PKCS#1 v1.5 padding, then raw RSA on the card;
   - ECDSA: the card returns a DER signature; convert it to the raw `r ‖ s` that `CKM_ECDSA` callers expect.
 - **Seal and sign the response.** Encrypt the result to the request's one-time reply key, then sign with the device key over the context string `relay-pkcs11/response/v1`, the hash of the full request, the status and the sealed result. Post it to the relay with the attestation.
+- **Keychain extension (Apple platforms).** A CryptoTokenKit persistent-token extension lets any app use the manifest's `sign`, `auth` and `encrypt` keys through the system keychain (never `attest` keys). It is a client like the provider: its own client identity key, created by the app in the Secure Enclave and shared with the extension; paired and granted as any client is; and it builds requests and verifies responses with the same core functions.
+  - **Local route,** when this device's own approver operates the key: the extension leaves the signed request in the app group's shared store and waits; the person opens the app from a notification; the app checks the request exactly as a relayed one and leaves the signed response, whose result is sealed to the extension's reply key. The app posts both to the relay's log afterwards. On iOS and iPadOS the extension posts the notification; on macOS the app does, so it must be running. An unanswered local request expires and never moves to the relay.
+  - **Relay route** otherwise, as the provider does.
+  - **Liveness.** The extension marks its request every second while it waits. The app does not list a request whose mark has gone stale, and checks again just before the card operation, so no operation runs for a caller that has gone.
+  - **Pairing.** The app compares the pending pairing's whole key with the one it created, in place of a person comparing the code. The person still chooses keys and window, and the YubiKey signs the grant.
+  - The system does not say which app is asking. Any app on the device can ask.
 - **Clean up.** Wipe the PIN and plaintext from memory; keep a local history of what was approved or denied.
 
 **Configuration**
@@ -302,6 +310,7 @@ The approver app is the only place a request becomes an operation: it checks who
 | Client grants | verified grants by client key, plus verified revocations; each grant with its keys, sequence number and window, and whether the person has accepted the client on this device | Deciding which requests can even be shown, and which carry the first-request notice |
 | Key map | key fingerprint → YubiKey serial or CryptoTokenKit token id, slot | Finding the right key for each request |
 | Push and platform | APNs or FCM registration; NFC entitlement on iOS | Being woken; talking to the key |
+| Keychain extension | off, or on with a purpose text; client id `<device-id>-keychain` (a device id over 55 characters can't turn it on) | Whether apps on this device can use the keys |
 | Local policy | biometric before PIN, no PIN caching, replay cache kept 24 h | Hardening the approval step |
 
 ## Hardware key, trust manifest and enrollment tool
@@ -363,6 +372,8 @@ Keys generated on the card cannot be copied, so a backup is a second YubiKey: li
 | `keys[].token` | `yubikey-12345678` | Groups keys into slots |
 | `keys[].algorithm` | `rsa-4096` | Key type, checked against `keys[].public_key` |
 | `keys[].public_key` | `MIICIjAN…` | The key's DER SubjectPublicKeyInfo (base64); `fingerprint` must match it. It is where clients get every hardware key, `attest` keys included; the relay's list only says which keys are reachable |
+| `keys[].certificates` | `["MIIC…"]` | Optional, not on `attest` keys. X.509 certificates for the key, leaf first, that the keychain extension presents to apps. The leaf must hold this key; the chain is not evaluated for trust here |
+| `keys[].accepts_digest` | `true` | Optional, only on `sign` keys, default false. The key also signs digests (`CKM_ECDSA`, `CKM_RSA_PKCS`) the approver can't decode |
 | `keys[].hardware_attestation` | `{format: "yubikey-piv", chain: […]}` | Optional. The YubiKey's attestation chain (firmware 5.7.4+) for a key generated on the card: proof that it is on a genuine YubiKey, with its serial, firmware and PIN/touch policy. Required on `attest` keys when `require_hardware_attestation` is true. The chain names the card's serial |
 
 **Signer.** Your PGP key, ideally on the YubiKey's OpenPGP applet or on an offline second YubiKey. Clients do not check PGP revocation, because headless hosts cannot be relied on to reach keyservers. The relay does: it watches the signer key at keys.openpgp.org and stops serving clients while the key is revoked or expired, and the app refuses setup with such a key. Revoking a hardware key means publishing a new version without it, and `valid_until` bounds how long an old cached copy keeps working. Rotating the PGP key itself means reconfiguring every client.
@@ -395,8 +406,8 @@ Only hardware keys perform protected operations, only your PGP key decides which
 | `attest` key | Hardware key | The card, in its own slot | Signing device attestation statements, client grants and client revocations |
 | Device key | Approver app | Secure Enclave, Android Keystore or TPM | Signing responses, denials and errors |
 | Relay-auth and admin-auth keys | Approver app | Same as the device key, which vouches for both | Authenticating relay calls; the admin-auth key, behind a biometric, for listing and changing clients |
-| Client identity key | Provider | File on the client host, mode `0600` | Signing requests |
-| One-time reply key | Provider | Process memory, one per request | Opening that request's result |
+| Client identity key | Provider, or the keychain extension | File on the client host, mode `0600`; for the extension, the Secure Enclave, usable after the first unlock without a biometric | Signing requests |
+| One-time reply key | Provider, or the keychain extension | Process memory, one per request | Opening that request's result |
 | Relay TLS key | Relay | Relay host | Transport encryption |
 | Push credentials | Relay | Relay host | Sending the doorbell |
 
@@ -439,6 +450,8 @@ Compromising the relay, the manifest host or the push service yields denial of s
 | `attest` key | Can vouch for an attacker's device, whose responses clients then accept; can grant an attacker's client to every approver | Touch `always`; keep it on a YubiKey you hold or offline; remove it from the manifest to void every attestation it signed; hardware attestation in the manifest proves it was generated on a YubiKey with touch `always` |
 | Push provider | Timing of pending requests | The push carries no content |
 | Client host (root) | Can request operations as that client; reads any result returned to the consumer (for OpenBao, the unsealed root key) | Each request needs approval; per-client key approvals and rate limits. Only approve what you initiated |
+| Any app on a device with the keychain extension | Can ask for operations with every exposed key, unidentified; some apps ask on a timer (Mail, while a signed draft is open) | Each operation needs approval, the PIN and the card; the screen says the app is unknown; the extension can be off |
+| The extension's shared store | Read: signed requests and sealed responses, as the relay sees. Written: a request or response planted, or a liveness mark kept fresh | Results are sealed to a key only the extension's memory holds; requests need the client's signature; responses must verify against this request and an attested device |
 | Client identity key, copied elsewhere | Same requests as the client host, from anywhere that reaches the relay | Approval; revoke it in the app, or in the manifest's `revoked_clients` |
 | Approver device, stolen and locked | Nothing | Device lock, then the hardware key, then its PIN |
 | Approver device, running malware | Sees the PIN as it is typed; can sign forged decrypt results with the device key until its attestation expires | Short attestation windows; forged signature results fail the provider's check against the hardware key; touch `always` |
@@ -473,6 +486,23 @@ Every failure surfaces to the consumer as an ordinary PKCS#11 error, so existing
 | Response signed by a key other than the attested device key, or not bound to this request | Discards it, logs loudly as possible tampering | `CKR_DEVICE_ERROR` |
 | Caller's output buffer too small | Keeps the result cached for the session | `CKR_BUFFER_TOO_SMALL` with the needed length |
 | Second call of the length-query pattern | Serves the cached result; no new request | `CKR_OK` |
+
+**Keychain extension.** The caller sees a CryptoTokenKit error:
+
+| Situation | Extension behavior | Returns |
+| --- | --- | --- |
+| Algorithm not allowed for the key, or a digest for a `sign` key without `accepts_digest` | Refused before any request | Unsupported algorithm |
+| Digest mechanism on a `sign` key without `accepts_digest`, sent anyway | The approver signs a denial (`policy`) | Canceled |
+| Signed denial | Returns at once | Canceled |
+| Signed error | Logs the reason | Communication error |
+| No answer before `expires_at` | Abandons the request | Canceled |
+| Response fails any check | Discards it, logs loudly | Corrupted data |
+| Relay unreachable, or no approver for the key, on the relay route | Fails immediately | Communication error |
+| Shared store unreadable or unwritable (including before the first unlock after a restart) | Fails immediately, no request | Communication error |
+| Extension restarted while waiting | The old request goes stale and is never run; a repeat is a new request | Token not found, from the system |
+| Request whose extension stopped waiting | The app drops it before any card operation and logs it | Nobody to return to |
+| Manifest invalid or expired, or this client revoked | The app removes the token's keys | Keys not found |
+| Keys refused by the keychain when published | The app checks after publishing and shows an error | Keys not found |
 
 Set the request's `expires_at` to the provider's own deadline, and keep that deadline shorter than the consumer's call timeout, so the consumer never gives up on an operation that can still be approved. Each consumer retry is a new request and a new notification; the relay's rate limits keep a retry loop from flooding the approver. The two lapses most likely to surprise are an expired manifest and an expired attestation: the enrollment tool and the app should both renew well before the deadline.
 
@@ -525,11 +555,12 @@ The dashed traits are the only code written per platform: the apps implement all
 | Package | Language | Contents |
 | --- | --- | --- |
 | `relay-core` | Rust | Wire types and CBOR, manifest and attestation verification, request and response signing, HPKE sealing, PIV commands, test vectors |
-| `relay-pkcs11` | Rust | PKCS#11 front end (forked from native-pkcs11), relay client, discovery cache |
+| `relay-client` | Rust | Client side of the protocol without a C ABI: building requests, waiting, verifying and opening responses, and the keychain extension's shared store; used by `relay-pkcs11` and `relay-ffi` |
+| `relay-pkcs11` | Rust | PKCS#11 front end (forked from native-pkcs11), discovery cache |
 | `relay-server` | Rust | HTTP API, registries, queue, push senders, audit log, Dockerfile |
 | `relayctl` | Rust | Key generation, manifest editing and signing, offline attestation |
 | `relay-ffi` | Rust | UniFFI interface to the core, including the `DeviceSigner`, `CardTransport` and `WakeUp` traits |
-| `apps/apple` | Swift | SwiftUI app for iOS, iPadOS and macOS; Notification Service Extension |
+| `apps/apple` | Swift | SwiftUI app for iOS, iPadOS and macOS; keychain (CryptoTokenKit) extension; Notification Service Extension |
 | `apps/android` | Kotlin | Compose app and FCM service |
 | `apps/linux` | Rust | GTK4 app and a systemd user service |
 
@@ -569,7 +600,7 @@ One Rust crate builds a loadable module for Linux and macOS and a static library
 
 - **Linux:** `x86_64` and `aarch64` builds, each for glibc and musl, because the module must match the libc of the process that loads it (Debian-based and Alpine-based images differ). Ship `.deb`, `.rpm` and a tarball installing `/usr/lib/pkcs11/librelay-pkcs11.so`, plus a p11-kit module file so p11-kit-aware software finds it.
 - **macOS:** a universal (`arm64` and `x86_64`) `.dylib`, signed with a Developer ID and notarized, distributed through a Homebrew tap. Apps that enforce library validation will not load any third-party module; most command-line tools and OpenSSL-based software will.
-- **iPadOS:** apps cannot load third-party PKCS#11 modules at run time, so the provider ships as an XCFramework static library that an iPad app links and calls through the standard PKCS#11 C API, demonstrated by a small sample app. Exposing relay keys to every app on the system would need a CryptoTokenKit persistent-token extension wrapping the same core; that is post-MVP.
+- **iPadOS:** apps cannot load third-party PKCS#11 modules at run time, so the provider ships as an XCFramework static library that an iPad app links and calls through the standard PKCS#11 C API, demonstrated by a small sample app. Exposing relay keys to every app on the system is the keychain extension's job (Approver application), after milestone 7. An app that links the provider can pass its own purpose and consumer text, which the keychain can't carry.
 
 ### Relay server (`relay-server`)
 
@@ -597,6 +628,7 @@ A command-line tool for macOS and Linux that covers everything in enrollment tha
 | --- | --- |
 | `relayctl key generate --serial S --slot 9d --role encrypt --alg rsa4096` | Generates the key on the card with the chosen PIN and touch policies, writes a self-signed certificate, prints the fingerprint |
 | `relayctl manifest add` / `remove` / `show` | Edits the manifest's key list |
+| `relayctl manifest add-certificate --ca root.pem` | Adds a key's certificate chain after validating all of it against the given root (signatures, CA constraints, name constraints, validity, key match, key usage for the role); refuses what it can't check. Trust stays with whoever relies on the certificate |
 | `relayctl manifest sign` | Increases `version`, sets `valid_until`, writes the detached signature, using your OpenPGP card or `gpg` |
 | `relayctl manifest verify` | Checks a published manifest exactly as a client would |
 | `relayctl app-link` | Prompts for the relay, its CA, the signer and a device id, then prints a signed setup link and its QR code for the approver app |
@@ -651,6 +683,9 @@ The order puts a working end-to-end loop on Linux in CI before any app exists; m
 8. **MVP hardening.** Sustained fuzzing, a review of the code against this spec's threat model, an external review of the core's crypto paths, and user documentation.
    - Gate: no open high-severity findings.
 
+**After milestone 7, outside the MVP: keychain extension.** The CryptoTokenKit extension in the Apple app (`docs/cryptotokenkit.md`).
+   - Gate: an app signs on an iPhone over NFC through the local route; an `ssh` login on a Mac succeeds with an `auth` key through the relay route, and a denied one fails; an iPad decrypts over USB-C through the local route; the relay's log holds the local operations, with only hashes for the decrypt.
+
 ### Testing
 
 - **Unit and golden vectors** for every message, run against Rust, Swift and Kotlin bindings; property tests for CBOR round trips.
@@ -664,7 +699,7 @@ The order puts a working end-to-end loop on Linux in CI before any app exists; m
 ### MVP scope
 
 - **In:** `encrypt`, `sign` and `auth` keys with the listed mechanisms, exercised through third-party PKCS#11 tools; one relay; one manifest signer; hex-and-hash content view with requester claims; device attestation and renewal; headless client pairing; audit log.
-- **Out, for later:** content decoders (X.509 CSR, git, SSH); Ed25519ph / Ed25519ctx; a pinned-SPKI relay trust option for clients (the app pins the relay CA from its setup link); `revoked_devices`; CryptoTokenKit token extensions for system-wide use on macOS and iPadOS; relay high availability; multiple or threshold manifest signers; platform attestation of device keys (App Attest, Android Key Attestation); a web admin UI.
+- **Out, for later:** content decoders (X.509 CSR, git, SSH); Ed25519ph / Ed25519ctx; a pinned-SPKI relay trust option for clients (the app pins the relay CA from its setup link); `revoked_devices`; the keychain extension (its own phase after milestone 7); relay high availability; multiple or threshold manifest signers; platform attestation of device keys (App Attest, Android Key Attestation); a web admin UI.
 
 ### Risks and open questions
 
