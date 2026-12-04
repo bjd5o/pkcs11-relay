@@ -304,3 +304,14 @@ Decision (Brian): Intel Macs aren't supported. The provider ships for Apple sili
 
 Context: the milestone 7 plan vendored the OASIS PKCS#11 3.1 headers. OASIS has since published 3.2 headers in the same repository.
 Decision (Brian): vendor 3.2, pinned to a commit (`1d5e40e`, 2025-10-22), because the published 3.2 headers changed after their release. The provider still fills the 2.40 `CK_FUNCTION_LIST`, which 3.2 keeps unchanged, so callers see the same ABI; 3.2's additions (`CK_FUNCTION_LIST_3_2`, key encapsulation, post-quantum mechanisms) are declared but not implemented. Source and hashes are in `apps/apple/Provider/include/README.md`.
+
+## 2026-12-04: Release workflow, with signing in CI only when its secrets are set
+
+Context: the v0.7.0 release was done by hand from `docs/provider-macos.md`. An upload timed out, a retry left a second draft, and the release was published from the draft with two of six files; mise's version proxy then cached that incomplete release. Milestone 7 had kept notarization out of CI so the Developer ID key stays off GitHub.
+Decision (Brian): automate the release in `.github/workflows/release.yml`. It signs and notarizes the macOS dylib only when all five signing secrets are set (`MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`); otherwise that step is skipped and done on the Mac with `deploy/release/macos.sh`.
+- One draft release per tag; the release scripts refuse a second draft or a change to a published release.
+- Publishing waits until the draft holds exactly the five archives, each holding only `lib/` and `LICENSE`, and the macOS dylib passes `codesign` (Developer ID, hardened runtime) and `spctl` (notarized). `SHA256SUMS` is written at publish time from the files on the draft.
+- The job that holds the signing secrets has a read-only token and runs in the `release` environment; jobs that write releases see no signing secrets. Actions in the release workflow are pinned by commit.
+- In CI, notarization uses an App Store Connect API key rather than an app-specific password: it is scoped to the team and revocable on its own.
+- After publishing, the workflow installs the release with mise (macOS and Linux, bypassing mise's version proxy) and the flake.
+- A tag `vX.Y.Z-pre` (e.g. `v0.7.1-rc.1`) is published as a prerelease, for trying the workflow without a real release.
