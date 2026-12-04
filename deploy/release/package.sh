@@ -6,8 +6,9 @@
 #   librelay_pkcs11-{x86_64,aarch64}-{gnu,musl}.so            (CI `provider` job artifacts)
 #   librelay_pkcs11-aarch64-apple-darwin.dylib                (signed and notarized; no Intel Macs)
 # Output in dist/release/<version>/: one relay-pkcs11-<version>-<target>.tar.gz per build,
-# each holding lib/librelay_pkcs11.{so,dylib}, plus SHA256SUMS. mise picks the archive by
-# the OS and CPU in its name. Missing builds are skipped with a warning; a macOS dylib that
+# each holding lib/librelay_pkcs11.{so,dylib} and LICENSE, plus SHA256SUMS. mise picks the
+# archive by the OS and CPU in its name. LICENSE beside lib/ also stops mise from stripping
+# lib/: it removes an archive's top directory when that directory is all the archive holds. Missing builds are skipped with a warning; a macOS dylib that
 # isn't Developer ID signed is refused, so an unsigned one never ships.
 set -euo pipefail
 version="${1:?usage: deploy/release/package.sh <version, e.g. v0.7.0> <dir with builds>}"
@@ -50,9 +51,10 @@ for pair in "${pairs[@]}"; do
   d="$work/$target/lib"
   mkdir -p "$d"
   cp "$src/$file" "$d/$lib"
+  cp "$root/LICENSE" "$work/$target/LICENSE"
   archive="relay-pkcs11-$version-$target.tar.gz"
   # Fixed owner and no macOS extended attributes, so archives don't carry local details.
-  COPYFILE_DISABLE=1 tar -C "$work/$target" --uid 0 --gid 0 --uname root --gname root -czf "$out/$archive" lib
+  COPYFILE_DISABLE=1 tar -C "$work/$target" --uid 0 --gid 0 --uname root --gname root -czf "$out/$archive" lib LICENSE
   echo "packed $archive"
   made=$((made + 1))
 done

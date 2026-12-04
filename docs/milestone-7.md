@@ -92,7 +92,7 @@ Brian splits his time between macOS and Linux and doesn't use Homebrew, so the p
 
 
 **Release assets (for mise).**
-- Each GitHub release carries one archive per platform, named so mise's `github:` backend picks the right one by OS and CPU: `relay-pkcs11-v0.7.0-aarch64-apple-darwin.tar.gz`, `…-aarch64-unknown-linux-gnu.tar.gz`, `…-x86_64-unknown-linux-gnu.tar.gz` (and the musl builds from milestone 3), plus `SHA256SUMS`. Each archive holds `lib/librelay_pkcs11.{dylib,so}`.
+- Each GitHub release carries one archive per platform, named so mise's `github:` backend picks the right one by OS and CPU: `relay-pkcs11-v0.7.0-aarch64-apple-darwin.tar.gz`, `…-aarch64-unknown-linux-gnu.tar.gz`, `…-x86_64-unknown-linux-gnu.tar.gz` (and the musl builds from milestone 3), plus `SHA256SUMS`. Each archive holds `lib/librelay_pkcs11.{dylib,so}` and `LICENSE`; the `LICENSE` beside `lib/` keeps mise from stripping `lib/` (it removes an archive's only top-level directory).
 - Install with `mise use github:<owner>/pkcs11-relay@0.7.0`. The library path for `--module` is `$(mise where github:<owner>/pkcs11-relay)/lib/librelay_pkcs11.dylib`. mise is built for executables on `PATH`, so this is a little clumsier than the flake; docs show it once.
 - aqua works with the same assets but needs a registry entry; mise's `github:` backend gives the same result without one, so no aqua-specific work.
 - The assets come from CI (the Linux `provider` job and the new `provider-macos` job) and are attached to the release by `deploy/release/package.sh`.
