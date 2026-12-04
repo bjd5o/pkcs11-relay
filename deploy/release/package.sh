@@ -37,7 +37,10 @@ for pair in "${pairs[@]}"; do
   fi
   case "$file" in
     *.dylib)
-      if ! codesign -dvv "$src/$file" 2>&1 | grep -q '^Authority=Developer ID Application'; then
+      # Capture first: `codesign | grep -q` fails under pipefail when grep exits early and
+      # codesign dies of SIGPIPE.
+      sig=$(codesign -dvv "$src/$file" 2>&1) || sig=
+      if ! grep -q '^Authority=Developer ID Application' <<<"$sig"; then
         echo "$src/$file is not Developer ID signed; run deploy/macos/build-provider.sh with CODESIGN_IDENTITY, then notarize.sh" >&2
         exit 1
       fi
