@@ -28,9 +28,13 @@ expect_rv() {
 }
 
 # --- Pairing: the first run registers and logs the code; approver A approves it. ---
+# Also wait for B's and C's keys: an approver that registers after the provider fetched the
+# relay's key list stays invisible until that list goes stale (30 s), and the refusal checks
+# below would fail with "key not found" instead of their return code.
+listed() { p11 --token-label "$1" -O 2>/dev/null | grep -q "$2"; }
 i=0
-until p11 --token-label softcard-a -O 2>/dev/null | grep -q "label: *sign-ec"; do
-  i=$((i + 1)); [ $i -gt 60 ] && { fail "pairing and discovery"; exit 1; }
+until listed softcard-a "label: *sign-ec" && listed softcard-b "ID: *07" && listed softcard-c "ID: *08"; do
+  i=$((i + 1)); [ $i -gt 90 ] && { fail "pairing and discovery"; exit 1; }
   sleep 1
 done
 pass "pairing approved; keys discovered"
