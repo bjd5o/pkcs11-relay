@@ -146,7 +146,19 @@ fn padded<const N: usize>(s: &str) -> [u8; N] {
     out
 }
 
-const VERSION: CK_VERSION = CK_VERSION { major: 0, minor: 1 };
+/// The library, token and slot version: the crate's major and minor version, so it changes
+/// with the release (`Cargo.toml`, `[workspace.package]`).
+const VERSION: CK_VERSION = CK_VERSION {
+    major: version_part(env!("CARGO_PKG_VERSION_MAJOR")),
+    minor: version_part(env!("CARGO_PKG_VERSION_MINOR")),
+};
+
+const fn version_part(s: &str) -> u8 {
+    match u8::from_str_radix(s, 10) {
+        Ok(v) => v,
+        Err(_) => panic!("crate version part doesn't fit CK_VERSION"),
+    }
+}
 
 // ---------- general ----------
 

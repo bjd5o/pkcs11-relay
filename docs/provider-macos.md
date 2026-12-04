@@ -81,13 +81,41 @@ Making the keys visible to every app would need a CryptoTokenKit extension, whic
 
 ## Releasing (maintainer)
 
-1. Tag the release on `main` and let CI build the Linux modules (`provider` job artifacts).
-2. On the Mac, with the Developer ID certificate in the keychain and the `relay-notary` profile saved (`docs/milestone-7.md`, "Signing and notarization"):
+The version in `Cargo.toml` (`[workspace.package]`) must match the tag: the flake package and `C_GetInfo` report it. Release only from a green `main`.
+
+1. Tag `main` and push the tag; CI builds the Linux modules for it (`provider` job). A pushed tag is final, because Flox and Nix installs pin to it.
 
    ```sh
-   CODESIGN_IDENTITY="Developer ID Application: …" deploy/macos/build-provider.sh
+   git fetch origin && git tag -a v0.7.0 origin/main -m "pkcs11-relay 0.7.0" && git push origin v0.7.0
+   ```
+
+2. Build from a clean checkout of the tag, so no local edits or old builds in `dist/` get in:
+
+   ```sh
+   git worktree add ../pkcs11-relay-v0.7.0 v0.7.0 && cd ../pkcs11-relay-v0.7.0 && mise trust && mise install
+   ```
+
+3. With the Developer ID certificate in the keychain and the `Relay Notary` profile saved (`docs/milestone-7.md`, "Signing and notarization"), build, sign and notarize. Notarization should end with `Accepted` and `source=Notarized Developer ID`.
+
+   ```sh
+   CODESIGN_IDENTITY="Developer ID Application: …" mise exec -- deploy/macos/build-provider.sh
    deploy/macos/notarize.sh dist/librelay_pkcs11-aarch64-apple-darwin.dylib
    ```
 
-3. Put the CI `.so` files next to those in `dist/`, then `deploy/release/package.sh v0.7.0 dist` and `gh release create v0.7.0 dist/release/v0.7.0/*`.
-4. Check `mise use github:bjd5o/pkcs11-relay@0.7.0` on macOS and Linux, and `flox install github:bjd5o/pkcs11-relay/v0.7.0#relay-pkcs11`.
+4. Download the tag's four Linux builds into `dist/` by name (the `librelay_pkcs11-macos` artifact is unsigned and must not replace the notarized dylib):
+
+   ```sh
+   gh run list --branch v0.7.0                     # the tag's run; wait until it is green
+   for t in x86_64-gnu aarch64-gnu x86_64-musl aarch64-musl; do gh run download <run id> -n librelay_pkcs11-$t -D dist; done
+   ```
+
+5. Package, check, and publish as a draft first. `package.sh` only warns about a missing build, so expect five archives.
+
+   ```sh
+   deploy/release/package.sh v0.7.0 dist
+   (cd dist/release/v0.7.0 && shasum -a 256 -c SHA256SUMS)
+   gh release create v0.7.0 dist/release/v0.7.0/* --verify-tag --draft --title v0.7.0 --generate-notes
+   gh release edit v0.7.0 --draft=false             # after checking the draft's assets
+   ```
+
+6. Check the installs: `mise use github:bjd5o/pkcs11-relay@0.7.0` on macOS and on glibc Linux (it should pick the `gnu` archive), then `pkcs11-tool --module "$(mise where github:bjd5o/pkcs11-relay)/lib/librelay_pkcs11.dylib" -I` shows `ver 0.7`; `flox install github:bjd5o/pkcs11-relay/v0.7.0#relay-pkcs11`; and the macOS archive downloaded through a browser and unpacked in Finder, so it is quarantined.

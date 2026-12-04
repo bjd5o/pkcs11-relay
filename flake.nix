@@ -33,6 +33,7 @@
             fileset = lib.fileset.unions [
               ./Cargo.toml
               ./Cargo.lock
+              ./LICENSE
               ./crates
             ];
           };
@@ -51,6 +52,7 @@
             runHook preInstall
             lib=$(find target -path '*/release/librelay_pkcs11${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}' | head -n1)
             install -Dm644 "$lib" "$out/lib/$(basename "$lib")"
+            install -Dm644 LICENSE "$out/share/licenses/relay-pkcs11/LICENSE"
           ''
           + lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
             # Callers dlopen the module by path; @rpath only matters for tools that link it.
