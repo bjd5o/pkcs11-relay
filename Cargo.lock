@@ -3031,7 +3031,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "relay-approver"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -3045,7 +3045,7 @@ dependencies = [
 
 [[package]]
 name = "relay-core"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "ansi-x963-kdf",
@@ -3078,7 +3078,7 @@ dependencies = [
 
 [[package]]
 name = "relay-ffi"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -3096,7 +3096,7 @@ dependencies = [
 
 [[package]]
 name = "relay-pcsc"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "pcsc",
  "relay-core",
@@ -3104,7 +3104,7 @@ dependencies = [
 
 [[package]]
 name = "relay-pkcs11"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "aes-gcm 0.11.1",
  "ansi-x963-kdf",
@@ -3134,7 +3134,7 @@ dependencies = [
 
 [[package]]
 name = "relay-server"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "axum-server",
@@ -3159,7 +3159,7 @@ dependencies = [
 
 [[package]]
 name = "relay-softcard"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "ansi-x963-kdf",
  "ed25519-dalek 3.0.0",
@@ -3178,7 +3178,7 @@ dependencies = [
 
 [[package]]
 name = "relay-test-approver"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "clap",
@@ -3210,7 +3210,7 @@ dependencies = [
 
 [[package]]
 name = "relayctl"
-version = "0.1.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "clap",
