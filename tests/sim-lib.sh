@@ -1,6 +1,11 @@
 # Shared by the simulator tests (tests/sim-e2e.sh, tests/sim-provider.sh); source it after
 # setting W (work directory) and PORT. Needs Xcode, python3 and curl.
 
+# step NAME: start a phase, with the seconds since the script started, so CI logs show where the
+# time goes.
+SIM_T0=$(date +%s)
+step() { echo "== $* [+$(($(date +%s) - SIM_T0))s]"; }
+
 # pick_simulator PREFIX [NAME]: sets UDID, DEST (an xcodebuild destination) and SIM (a
 # description). Target the simulator by id: a name alone means "that name on the newest
 # runtime", and fails when the device exists only on an older one (iPhone 17 Pro on iOS 26 next

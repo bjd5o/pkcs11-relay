@@ -28,8 +28,9 @@ trap cleanup EXIT INT TERM
 # shellcheck source=tests/sim-lib.sh
 . "$ROOT/tests/sim-lib.sh"
 
-echo "== build"
+step "build the relay and test approver"
 cargo build -q -p relay-server -p relay-test-approver
+step "build RelayPKCS11.xcframework"
 PROFILE=dev apps/apple/build-provider-xcframework.sh
 (cd apps/apple && xcodegen -q)
 
@@ -41,7 +42,15 @@ BUNDLE=$(xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme SampleSi
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl uninstall "$UDID" "$BUNDLE" 2>/dev/null || true
 
-echo "== fixtures and relay on https://localhost:$PORT"
+step "build the sample app and UI tests for '$SIM'"
+xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme SampleSigner \
+  -destination "$DEST" \
+  build-for-testing >"$W/xcodebuild-build.log" 2>&1 || {
+    grep -E "error|failed" "$W/xcodebuild-build.log" | tail -30
+    exit 1
+  }
+
+step "fixtures and relay on https://localhost:$PORT"
 start_relay
 
 # The folder a person would pick in Files: the client config and the files it names. No client
@@ -60,7 +69,7 @@ assert n == 1, "approver-a.toml: trusted_clients entry not found"
 open(path, "w").write(s)
 ' "$W/approver-a.toml" "$W/pairing-code"
 
-echo "== test approver (starts once the app shows the pairing code; approves it and the signature)"
+step "test approver (starts once the app shows the pairing code; approves it and the signature)"
 (
   i=0
   until [ -s "$W/pairing-code" ]; do
@@ -72,17 +81,17 @@ echo "== test approver (starts once the app shows the pairing code; approves it 
 ) >"$W/approver.log" 2>&1 &
 APPROVER_PID=$!
 
-echo "== UI test on '$SIM'"
+step "UI test on '$SIM'"
 TEST_RUNNER_SAMPLE_SIGNER_IMPORT="$W/import" \
 TEST_RUNNER_SAMPLE_SIGNER_CODE_FILE="$W/pairing-code" \
 xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme SampleSigner \
   -destination "$DEST" \
   -only-testing:SampleSignerUITests \
-  test >"$W/xcodebuild.log" 2>&1 || {
+  test-without-building >"$W/xcodebuild.log" 2>&1 || {
     grep -E "error|failed|XCTAssert|relay-pkcs11" "$W/xcodebuild.log" | tail -40
     echo "--- approver"; tail -20 "$W/approver.log"; echo "--- relay"; tail -20 "$W/relay.log"
     exit 1
   }
 grep -E "Executed" "$W/xcodebuild.log" | tail -1
 grep -E "pairing code from the app|pairing approved" "$W/approver.log" | cut -c1-200
-echo "provider simulator test passed"
+step "provider simulator test passed"
