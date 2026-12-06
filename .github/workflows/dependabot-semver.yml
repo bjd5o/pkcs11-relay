@@ -5,11 +5,13 @@ name: dependabot-semver
 # package's row in the description's table (Dependabot draws one for 5 or more updates) and its
 # "Updates `x` from a to b" line with a warning, and unmarks rows that no longer need it.
 #
-# pull_request_target, because a Dependabot-triggered pull_request run gets a read-only token
-# and can't edit the PR. That is safe only because this job never checks out or runs anything
-# from the PR: it reads Dependabot's metadata through the API and edits the description.
+# pull_request, not pull_request_target (which GitHub blocks by default in public repositories):
+# a Dependabot-triggered run's token is read-only unless the workflow asks for more, and this job
+# asks for pull-requests: write, as GitHub's own Dependabot examples do. It runs only on
+# Dependabot's PRs, never checks out or runs anything from the PR, and edits only the
+# description, using Dependabot's metadata from the API.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, edited]
 permissions:
   contents: read
