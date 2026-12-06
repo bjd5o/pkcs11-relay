@@ -12,21 +12,71 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  rust:
+  # lint, test and fuzz are independent of each other and of every other job: no job waits for
+  # them. A failure in any of them cancels the run.
+  lint:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write # cancel the run on failure
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev
       # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
       - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      - run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev
       - run: rustup toolchain install "$RUST" --profile minimal -c rustfmt,clippy && rustup default "$RUST"
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Nothing waits for this job, so everything starts at once; if it fails, stop the rest of
+      # the run instead of spending (macOS) runners on a commit that can't merge.
+      - name: cancel the rest of the run
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write # cancel the run on failure
+    steps:
+      - uses: actions/checkout@v4
+      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
+      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      - run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
       - run: cargo test --workspace
+      # Nothing waits for this job, so everything starts at once; if it fails, stop the rest of
+      # the run instead of spending (macOS) runners on a commit that can't merge.
+      - name: cancel the rest of the run
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"
+  fuzz:
+    # The fuzz targets still build (fuzz/ is outside the workspace; running them needs nightly).
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write # cancel the run on failure
+    steps:
+      - uses: actions/checkout@v4
+      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
+      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
       - run: cargo check --manifest-path fuzz/Cargo.toml
+      # Nothing waits for this job, so everything starts at once; if it fails, stop the rest of
+      # the run instead of spending (macOS) runners on a commit that can't merge.
+      - name: cancel the rest of the run
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"
   integration:
     runs-on: ubuntu-latest
-    needs: rust
     steps:
       - uses: actions/checkout@v4
       - run: docker compose -f deploy/compose.test.yml up --build --exit-code-from client
@@ -36,16 +86,15 @@ jobs:
         run: docker compose -f deploy/compose.test.yml down -v
   provider:
     # The Linux modules; the release workflow builds them the same way.
-    needs: rust
     uses: ./.github/workflows/provider-linux.yml
-  # Which slow macOS jobs this change needs: each job lists the paths it ignores and runs unless
+  # Which slow jobs this change needs: each job lists the paths it ignores and runs unless
   # every changed file is on its list (.github/ci-changes.sh). Manual runs run everything.
   changes:
     runs-on: ubuntu-latest
     outputs:
       apple: ${{ steps.match.outputs.apple }}
       provider-macos: ${{ steps.match.outputs.provider-macos }}
-      flake-macos: ${{ steps.match.outputs.flake-macos }}
+      flake: ${{ steps.match.outputs.flake }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,7 +107,7 @@ jobs:
   apple-e2e:
     # Milestone 5: the approver app in the iOS simulator against a real relay, with relay-ffi's
     # software test card (tests/sim-e2e.sh). No YubiKey, no signing.
-    needs: [rust, changes]
+    needs: changes
     if: needs.changes.outputs.apple == 'true'
     runs-on: macos-15
     steps:
@@ -78,7 +127,7 @@ jobs:
   apple-provider:
     # Milestone 7: the provider's sample app signs in the simulator (tests/sim-provider.sh), and
     # builds for iOS devices (unsigned).
-    needs: [rust, changes]
+    needs: changes
     if: needs.changes.outputs.apple == 'true'
     runs-on: macos-15
     steps:
@@ -101,7 +150,7 @@ jobs:
   provider-macos:
     # Milestone 7, part A: the Apple silicon dylib and the milestone 3 checks natively on a Mac
     # (tests/macos-gate.sh) against it. No Intel Macs. Unsigned: release.yml signs.
-    needs: [rust, changes]
+    needs: changes
     if: needs.changes.outputs.provider-macos == 'true'
     runs-on: macos-15
     steps:
@@ -126,8 +175,8 @@ jobs:
           path: dist/librelay_pkcs11-*.dylib
   flake-macos:
     # The flake's aarch64-darwin package and the Rust version check, beside provider-macos.
-    needs: [rust, changes]
-    if: needs.changes.outputs.flake-macos == 'true'
+    needs: changes
+    if: needs.changes.outputs.flake == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -136,6 +185,8 @@ jobs:
       - run: nix --extra-experimental-features 'nix-command flakes' flake check
   flake-linux:
     # The flake's Linux package and the Rust version check (mise.toml = nixpkgs' rustc).
+    needs: changes
+    if: needs.changes.outputs.flake == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

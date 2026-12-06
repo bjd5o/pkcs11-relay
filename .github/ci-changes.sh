@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Which slow macOS CI jobs a change needs (.github/workflows/ci.yml, job `changes`).
-#   .github/ci-changes.sh [<base> <head>]   prints apple=, provider-macos=, flake-macos= (true or
+# Which slow CI jobs a change needs (.github/workflows/ci.yml, job `changes`).
+#   .github/ci-changes.sh [<base> <head>]   prints apple=, provider-macos=, flake= (true or
 #                                          false), also to $GITHUB_OUTPUT when it is set
 # Each job lists the paths it ignores; it is skipped only when every changed file is on its list.
 # Anything else, including paths that don't exist yet, runs it, so a new directory can't leave a
@@ -16,7 +16,7 @@ PROVIDER_MACOS_IGNORE=(
   'docs/*' '*.md' 'apps/*' 'prototypes/*' 'fuzz/*' flake.nix flake.lock 'tests/sim-*.sh'
   .github/workflows/release.yml
 )
-FLAKE_MACOS_IGNORE=(
+FLAKE_IGNORE=( # flake-linux and flake-macos
   'docs/*' '*.md' 'apps/*' 'tests/*' 'deploy/*' 'fuzz/*' 'prototypes/*' '.flox/*'
   .github/workflows/release.yml
 )
@@ -26,7 +26,7 @@ out() { echo "$1"; [ -z "${GITHUB_OUTPUT:-}" ] || echo "$1" >>"$GITHUB_OUTPUT"; 
 base=${1:-}; head=${2:-}
 if [ -z "$base" ] || [ -z "$head" ] || [[ $base =~ ^0+$ ]]; then
   echo "no base to compare with: running every job"
-  for j in apple provider-macos flake-macos; do out "$j=true"; done
+  for j in apple provider-macos flake; do out "$j=true"; done
   exit 0
 fi
 
@@ -50,4 +50,4 @@ needed() {
 
 out "apple=$(needed "${APPLE_IGNORE[@]}")"
 out "provider-macos=$(needed "${PROVIDER_MACOS_IGNORE[@]}")"
-out "flake-macos=$(needed "${FLAKE_MACOS_IGNORE[@]}")"
+out "flake=$(needed "${FLAKE_IGNORE[@]}")"
