@@ -38,11 +38,28 @@ jobs:
     # The Linux modules; the release workflow builds them the same way.
     needs: rust
     uses: ./.github/workflows/provider-linux.yml
-  apple:
+  # Which slow macOS jobs this change needs: each job lists the paths it ignores and runs unless
+  # every changed file is on its list (.github/ci-changes.sh). Manual runs run everything.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      apple: ${{ steps.match.outputs.apple }}
+      provider-macos: ${{ steps.match.outputs.provider-macos }}
+      flake-macos: ${{ steps.match.outputs.flake-macos }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: match
+        env:
+          BASE: ${{ github.event_name != 'workflow_dispatch' && (github.event.pull_request.base.sha || github.event.before) || '' }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: .github/ci-changes.sh "$BASE" "$HEAD"
+  apple-e2e:
     # Milestone 5: the approver app in the iOS simulator against a real relay, with relay-ffi's
-    # software test card (tests/sim-e2e.sh). Milestone 7: the provider's sample app
-    # (tests/sim-provider.sh). No YubiKey, no signing.
-    needs: rust
+    # software test card (tests/sim-e2e.sh). No YubiKey, no signing.
+    needs: [rust, changes]
+    if: needs.changes.outputs.apple == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -51,19 +68,41 @@ jobs:
       - run: |
           rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
           rustup default "$RUST"
+      # Compiled dependencies, keyed on Cargo.lock and the toolchain; saved by runs on main only,
+      # so PRs reuse main's cache and don't fill the repository's cache quota.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: brew install xcodegen
       - run: tests/sim-e2e.sh
-      # Milestone 7: the provider's sample app signs in the simulator (tests/sim-provider.sh),
-      # and builds for iOS devices (unsigned).
+  apple-provider:
+    # Milestone 7: the provider's sample app signs in the simulator (tests/sim-provider.sh), and
+    # builds for iOS devices (unsigned).
+    needs: [rust, changes]
+    if: needs.changes.outputs.apple == 'true'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
+      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      - run: |
+          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
+          rustup default "$RUST"
+      # Compiled dependencies, keyed on Cargo.lock and the toolchain; saved by runs on main only,
+      # so PRs reuse main's cache and don't fill the repository's cache quota.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: brew install xcodegen
       - run: tests/sim-provider.sh
       - run: >-
           xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme SampleSigner
           -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO build
   provider-macos:
-    # Milestone 7, part A: the Apple silicon dylib, the milestone 3 checks natively on a Mac
-    # (tests/macos-gate.sh) against it, and the Nix flake. No Intel Macs. Unsigned: signing and
-    # notarization stay with Brian (deploy/macos/notarize.sh).
-    needs: rust
+    # Milestone 7, part A: the Apple silicon dylib and the milestone 3 checks natively on a Mac
+    # (tests/macos-gate.sh) against it. No Intel Macs. Unsigned: release.yml signs.
+    needs: [rust, changes]
+    if: needs.changes.outputs.provider-macos == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -72,16 +111,29 @@ jobs:
       - run: |
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"
-      # Flox for the gate's callers (.flox/env); its installer also brings Nix for the flake.
+      # Compiled dependencies, keyed on Cargo.lock and the toolchain; saved by runs on main only,
+      # so PRs reuse main's cache and don't fill the repository's cache quota.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Flox for the gate's callers (.flox/env).
       - uses: flox/install-flox-action@v2
       - run: deploy/macos/build-provider.sh
       - run: MOD=dist/librelay_pkcs11-aarch64-apple-darwin.dylib flox activate -- tests/macos-gate.sh
-      # The runner's Nix doesn't enable flakes by default.
-      - run: nix --extra-experimental-features 'nix-command flakes' flake check
       - uses: actions/upload-artifact@v4
         with:
           name: librelay_pkcs11-macos
           path: dist/librelay_pkcs11-*.dylib
+  flake-macos:
+    # The flake's aarch64-darwin package and the Rust version check, beside provider-macos.
+    needs: [rust, changes]
+    if: needs.changes.outputs.flake-macos == 'true'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: flox/install-flox-action@v2
+      # The runner's Nix doesn't enable flakes by default.
+      - run: nix --extra-experimental-features 'nix-command flakes' flake check
   flake-linux:
     # The flake's Linux package and the Rust version check (mise.toml = nixpkgs' rustc).
     runs-on: ubuntu-latest
