@@ -79,11 +79,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The image builds' cache mounts (cargo's registry and target directories) from main's
+      # last run, so cargo rebuilds only our crates (.github/ci-cache-mounts.sh). Saved by runs
+      # on main only, like rust-cache.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: mounts
+        with:
+          path: ${{ runner.temp }}/docker-cache-mounts
+          key: docker-cache-mounts-${{ hashFiles('Cargo.lock', 'deploy/Dockerfile.*') }}
+          restore-keys: docker-cache-mounts-
+      - run: .github/ci-cache-mounts.sh inject "$RUNNER_TEMP/docker-cache-mounts"
       - run: docker compose -f deploy/compose.test.yml up --build --exit-code-from client
       - if: always()
         run: docker compose -f deploy/compose.test.yml logs --no-color relay approver-a approver-b approver-c
       - if: always()
         run: docker compose -f deploy/compose.test.yml down -v
+      - if: github.ref == 'refs/heads/main' && steps.mounts.outputs.cache-hit != 'true'
+        run: .github/ci-cache-mounts.sh extract "$RUNNER_TEMP/docker-cache-mounts"
+      - if: github.ref == 'refs/heads/main' && steps.mounts.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/docker-cache-mounts
+          key: ${{ steps.mounts.outputs.cache-primary-key }}
   provider:
     # The Linux modules; the release workflow builds them the same way.
     uses: ./.github/workflows/provider-linux.yml
@@ -207,8 +224,35 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: flox/install-flox-action@5bb9eaaffbeaa699a8251a1ae21ecf4c8e0e37d4 # v2.7.0
+      # crane's dependency build and the vendored crate sources (flake.nix) from main's last
+      # run, so Nix compiles only our crates. Imported as root: the store takes unsigned paths
+      # only from a trusted user. Saved by runs on main only.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: nix-deps
+        with:
+          path: ${{ runner.temp }}/nix-deps.nar
+          key: nix-deps-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: nix-deps-${{ runner.os }}-
+      - if: steps.nix-deps.outputs.cache-matched-key != ''
+        run: |
+          # shellcheck disable=SC2024 # the runner reads the file; only nix-store needs root
+          sudo "$(command -v nix-store)" --import <"$RUNNER_TEMP/nix-deps.nar" >/dev/null
       # The runner's Nix doesn't enable flakes by default.
       - run: nix --extra-experimental-features 'nix-command flakes' flake check
+      - if: github.ref == 'refs/heads/main' && steps.nix-deps.outputs.cache-hit != 'true'
+        run: |
+          pkg=".#relay-pkcs11.passthru"
+          paths=$(nix-store -qR \
+            "$(nix --extra-experimental-features 'nix-command flakes' eval --raw "$pkg.cargoArtifacts")" \
+            "$(nix --extra-experimental-features 'nix-command flakes' eval --raw "$pkg.cargoVendorDir")")
+          # shellcheck disable=SC2086 # one store path per word
+          nix-store --export $paths >"$RUNNER_TEMP/nix-deps.nar"
+          ls -lh "$RUNNER_TEMP/nix-deps.nar"
+      - if: github.ref == 'refs/heads/main' && steps.nix-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nix-deps.nar
+          key: ${{ steps.nix-deps.outputs.cache-primary-key }}
   flake-linux:
     # The flake's Linux package and the Rust version check (mise.toml = nixpkgs' rustc).
     needs: changes
@@ -217,5 +261,32 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: flox/install-flox-action@5bb9eaaffbeaa699a8251a1ae21ecf4c8e0e37d4 # v2.7.0
+      # crane's dependency build and the vendored crate sources (flake.nix) from main's last
+      # run, so Nix compiles only our crates. Imported as root: the store takes unsigned paths
+      # only from a trusted user. Saved by runs on main only.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: nix-deps
+        with:
+          path: ${{ runner.temp }}/nix-deps.nar
+          key: nix-deps-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: nix-deps-${{ runner.os }}-
+      - if: steps.nix-deps.outputs.cache-matched-key != ''
+        run: |
+          # shellcheck disable=SC2024 # the runner reads the file; only nix-store needs root
+          sudo "$(command -v nix-store)" --import <"$RUNNER_TEMP/nix-deps.nar" >/dev/null
       # The runner's Nix doesn't enable flakes by default.
       - run: nix --extra-experimental-features 'nix-command flakes' flake check
+      - if: github.ref == 'refs/heads/main' && steps.nix-deps.outputs.cache-hit != 'true'
+        run: |
+          pkg=".#relay-pkcs11.passthru"
+          paths=$(nix-store -qR \
+            "$(nix --extra-experimental-features 'nix-command flakes' eval --raw "$pkg.cargoArtifacts")" \
+            "$(nix --extra-experimental-features 'nix-command flakes' eval --raw "$pkg.cargoVendorDir")")
+          # shellcheck disable=SC2086 # one store path per word
+          nix-store --export $paths >"$RUNNER_TEMP/nix-deps.nar"
+          ls -lh "$RUNNER_TEMP/nix-deps.nar"
+      - if: github.ref == 'refs/heads/main' && steps.nix-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/nix-deps.nar
+          key: ${{ steps.nix-deps.outputs.cache-primary-key }}
