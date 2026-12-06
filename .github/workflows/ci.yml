@@ -1,5 +1,16 @@
 name: ci
-on: [push, pull_request]
+# Pull requests, and pushes to main (merges). A branch without a PR runs nothing unless started by
+# hand (gh workflow run ci.yml --ref <branch>): pushing to a PR's branch used to start the same
+# jobs twice, once per event. Tags are left to release.yml, which builds what it ships.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+# A new commit on a PR cancels that PR's run still in progress; runs on main all finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   rust:
     runs-on: ubuntu-latest
