@@ -34,7 +34,10 @@ step "build RelayPKCS11.xcframework"
 PROFILE=dev apps/apple/build-provider-xcframework.sh
 (cd apps/apple && xcodegen -q)
 
-pick_simulator iPad "$SIM"
+pick=$(pick_simulator iPad "$SIM")
+UDID=${pick%% *}
+SIM=${pick#* }
+DEST="platform=iOS Simulator,id=$UDID"
 # A fresh install, so the provider creates a new client key: the container (and the key in it)
 # otherwise survives from the last run, and re-importing a config keeps an existing key.
 BUNDLE=$(xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme SampleSigner -showBuildSettings 2>/dev/null |
@@ -51,7 +54,7 @@ xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme SampleSigner \
   }
 
 step "fixtures and relay on https://localhost:$PORT"
-start_relay
+RELAY_PID=$(start_relay "$W" "$PORT")
 
 # The folder a person would pick in Files: the client config and the files it names. No client
 # key: the provider creates one in the app's container on first run.

@@ -29,7 +29,10 @@ step "build RelayFFI.xcframework (test card)"
 FEATURES=test-card PROFILE=dev apps/apple/build-xcframework.sh
 (cd apps/apple && xcodegen -q)
 
-pick_simulator iPhone "$SIM"
+pick=$(pick_simulator iPhone "$SIM")
+UDID=${pick%% *}
+SIM=${pick#* }
+DEST="platform=iOS Simulator,id=$UDID"
 
 step "build the app and UI tests for '$SIM'"
 xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme RelayApprover \
@@ -41,7 +44,7 @@ xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme RelayApprover \
   }
 
 step "fixtures and relay on https://localhost:$PORT"
-start_relay
+RELAY_PID=$(start_relay "$W" "$PORT")
 
 # The setup link, exactly as a person would make it (checks the live relay first).
 target/debug/relayctl app-link --no-input --relay-url "https://localhost:$PORT" \
