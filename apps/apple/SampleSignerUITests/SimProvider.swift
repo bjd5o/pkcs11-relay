@@ -39,8 +39,7 @@ final class SimProvider: XCTestCase {
 
         let message = app.textFields["message"]
         scrollTo(message, in: app)
-        message.tap()
-        message.typeText(" from the simulator")
+        type(" from the simulator", into: message)
         let sign = app.buttons["sign"]
         scrollTo(sign, in: app)
         XCTAssertTrue(sign.isEnabled, "a key is selected")
@@ -58,5 +57,20 @@ final class SimProvider: XCTestCase {
             app.swipeUp()
         }
         XCTAssertTrue(e.waitForExistence(timeout: 10), "\(e) on screen")
+    }
+
+    // Tap a text field until it has keyboard focus, then type. On a slow, freshly booted
+    // simulator a tap can land before the field takes focus, and typeText then fails with
+    // "Neither element nor any descendant has keyboard focus" (seen in CI).
+    private func type(_ text: String, into field: XCUIElement) {
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        for _ in 0..<5 {
+            field.tap()
+            if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: focused, object: field)],
+                                timeout: 2) == .completed {
+                break
+            }
+        }
+        field.typeText(text)
     }
 }
