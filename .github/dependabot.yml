@@ -1,0 +1,13 @@
+# Keeps the GitHub Actions in .github/workflows current. Every `uses:` is pinned to a commit
+# with a `# vX.Y.Z` comment; Dependabot updates both, majors included, in one weekly PR.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "Update CI actions:"
