@@ -37,7 +37,7 @@ pkcs11-tool --module target/debug/librelay_pkcs11.dylib -L                      
 - **Never log PINs, private keys or operation results.** Requests may be logged; they contain only ciphertext, digests or messages to be signed.
 - **Every row of the spec's Failure handling table needs a test** that produces exactly that outcome and return code.
 - **Hardware safety.** Never touch a YubiKey unless `RELAY_TEST_YUBIKEY_SERIAL` is set and matches. Never overwrite a slot without `--force` plus interactive confirmation. Never change the PIN, PUK or management key, or reset the applet, automatically. Stop after one failed PIN attempt.
-- **Ask before adding a dependency** that isn't in the spec's technology table or the milestone doc.
+- **Ask before adding a dependency** that isn't in the spec's technology table or the milestone doc. Upgrades of existing dependencies come as Dependabot PRs (`.github/dependabot.yml`), and a person reviews the changelogs and approves each one before it merges.
 - **Commits:** small, one task each, imperative subject line.
 
 ## Environment
