@@ -28,22 +28,23 @@ trap cleanup EXIT INT TERM
 # shellcheck source=tests/sim-lib.sh
 . "$ROOT/tests/sim-lib.sh"
 
-step "build the relay and test approver"
-cargo build -q -p relay-server -p relay-test-approver
-step "build RelayPKCS11.xcframework"
-PROFILE=dev apps/apple/build-provider-xcframework.sh
-(cd apps/apple && xcodegen -q)
-
 pick=$(pick_simulator iPad "$SIM")
 UDID=${pick%% *}
 SIM=${pick#* }
 DEST="platform=iOS Simulator,id=$UDID"
+boot_simulator "$UDID"
+
+step "build the relay and test approver"
+cargo build -q -p relay-server -p relay-test-approver
+step "build RelayPKCS11.xcframework"
+# Only the simulator slice; CI builds the device slice and the device app in apple-device.
+PROFILE=dev TARGETS=aarch64-apple-ios-sim apps/apple/build-provider-xcframework.sh
+(cd apps/apple && xcodegen -q)
+
 # A fresh install, so the provider creates a new client key: the container (and the key in it)
 # otherwise survives from the last run, and re-importing a config keeps an existing key.
 BUNDLE=$(xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme SampleSigner -showBuildSettings 2>/dev/null |
   awk '$1 == "PRODUCT_BUNDLE_IDENTIFIER" { print $3; exit }')
-xcrun simctl boot "$UDID" 2>/dev/null || true
-xcrun simctl uninstall "$UDID" "$BUNDLE" 2>/dev/null || true
 
 step "build the sample app and UI tests for '$SIM'"
 xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme SampleSigner \
@@ -52,6 +53,10 @@ xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme SampleSigner \
     grep -E "error|failed" "$W/xcodebuild-build.log" | tail -30
     exit 1
   }
+
+step "wait for '$SIM' to finish booting"
+xcrun simctl bootstatus "$UDID" -b >/dev/null
+xcrun simctl uninstall "$UDID" "$BUNDLE" 2>/dev/null || true
 
 step "fixtures and relay on https://localhost:$PORT"
 RELAY_PID=$(start_relay "$W" "$PORT")

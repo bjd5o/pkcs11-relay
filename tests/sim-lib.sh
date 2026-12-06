@@ -42,6 +42,21 @@ if best:
   echo "$pick"
 }
 
+# boot_simulator UDID: start booting it in the background, so the boot overlaps the builds.
+# Wait for it later with `xcrun simctl bootstatus UDID -b`, which also boots it if this failed.
+boot_simulator() {
+  xcrun simctl boot "$1" >/dev/null 2>&1 </dev/null &
+}
+
+# ui_timeline LOG: the UI test's own timeline from an xcodebuild log (XCTest's top-level "t = …s"
+# actions, not their sub-steps), to show where a slow run spends its time. Typed text is
+# blanked: the tests type the PIN.
+ui_timeline() {
+  echo "-- UI test timeline"
+  grep -E "^ *t = +[0-9.]+s [^ ]|Test Case .*(started|passed|failed)" "$1" |
+    sed -E "s/(Typ(e|ing) )'[^']*'/\1'…'/; s/(Typ(e|ing) )\"[^\"]*\"/\1\"…\"/" || true
+}
+
 # start_relay W PORT: fixtures in W (paths inside them point at W) and a relay on
 # https://localhost:PORT. Prints the relay's PID once /healthz answers; the caller stops it.
 # On any failure it stops the relay itself and prints nothing, so a relay is never left behind

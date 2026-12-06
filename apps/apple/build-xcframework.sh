@@ -5,6 +5,9 @@
 #   apps/apple/build-xcframework.sh                 # release
 #   PROFILE=dev apps/apple/build-xcframework.sh     # debug, faster
 #   FEATURES=test-card apps/apple/build-xcframework.sh   # with the simulator test card
+#   TARGETS="aarch64-apple-ios-sim aarch64-apple-darwin" apps/apple/build-xcframework.sh
+#                                                   # only some slices (macOS is always built:
+#                                                   # the Swift bindings come from it)
 set -eu
 cd "$(dirname "$0")/../.."
 PROFILE=${PROFILE:-release}
@@ -22,12 +25,14 @@ rm -rf "$OUT/RelayFFI.xcframework" "$OUT/bindings" "$OUT/headers"
 env -u IPHONEOS_DEPLOYMENT_TARGET -u MACOSX_DEPLOYMENT_TARGET \
   cargo build -p relay-ffi --lib --profile "$PROFILE" $FEATURE_ARGS
 
-TARGETS="aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin"
-for t in $TARGETS; do
-  # shellcheck disable=SC2086
-  IPHONEOS_DEPLOYMENT_TARGET=17.0 MACOSX_DEPLOYMENT_TARGET=14.0 \
-    cargo build -p relay-ffi --lib --profile "$PROFILE" --target "$t" $FEATURE_ARGS
-done
+TARGETS=${TARGETS:-aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin}
+case " $TARGETS " in *" aarch64-apple-darwin "*) ;; *) TARGETS="$TARGETS aarch64-apple-darwin" ;; esac
+# One cargo run for every slice, so they compile side by side rather than one after another.
+TARGET_ARGS=""
+for t in $TARGETS; do TARGET_ARGS="$TARGET_ARGS --target $t"; done
+# shellcheck disable=SC2086
+IPHONEOS_DEPLOYMENT_TARGET=17.0 MACOSX_DEPLOYMENT_TARGET=14.0 \
+  cargo build -p relay-ffi --lib --profile "$PROFILE" $TARGET_ARGS $FEATURE_ARGS
 
 mkdir -p "$OUT/bindings" "$OUT/headers"
 cargo run -q -p relay-ffi --features bindgen --bin uniffi-bindgen -- generate \

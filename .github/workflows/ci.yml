@@ -115,7 +115,7 @@ jobs:
       # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
       - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
       - run: |
-          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
+          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios-sim
           rustup default "$RUST"
       # Compiled dependencies, keyed on Cargo.lock and the toolchain; saved by runs on main only,
       # so PRs reuse main's cache and don't fill the repository's cache quota.
@@ -125,8 +125,7 @@ jobs:
       - run: brew install xcodegen
       - run: tests/sim-e2e.sh
   apple-provider:
-    # Milestone 7: the provider's sample app signs in the simulator (tests/sim-provider.sh), and
-    # builds for iOS devices (unsigned).
+    # Milestone 7: the provider's sample app signs in the simulator (tests/sim-provider.sh).
     needs: changes
     if: needs.changes.outputs.apple == 'true'
     runs-on: macos-15
@@ -135,7 +134,7 @@ jobs:
       # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
       - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
       - run: |
-          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
+          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios-sim
           rustup default "$RUST"
       # Compiled dependencies, keyed on Cargo.lock and the toolchain; saved by runs on main only,
       # so PRs reuse main's cache and don't fill the repository's cache quota.
@@ -144,9 +143,36 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: brew install xcodegen
       - run: tests/sim-provider.sh
-      - run: >-
-          xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme SampleSigner
-          -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO build
+  apple-device:
+    # Both apps build for iOS devices (unsigned), each linking the device slice of its Rust
+    # framework. Here rather than in the simulator jobs, which build only the simulator slices.
+    needs: changes
+    if: needs.changes.outputs.apple == 'true'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
+      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      - run: |
+          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios
+          rustup default "$RUST"
+      # Compiled dependencies, keyed on Cargo.lock and the toolchain; saved by runs on main only,
+      # so PRs reuse main's cache and don't fill the repository's cache quota.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: brew install xcodegen
+      - name: build both Rust frameworks with their device slices
+        run: |
+          PROFILE=dev TARGETS=aarch64-apple-ios apps/apple/build-xcframework.sh
+          PROFILE=dev TARGETS=aarch64-apple-ios apps/apple/build-provider-xcframework.sh
+          cd apps/apple && xcodegen -q
+      - name: build RelayApprover and SampleSigner for iOS devices
+        run: |
+          for scheme in RelayApprover SampleSigner; do
+            xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme "$scheme" \
+              -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO build -quiet
+          done
   provider-macos:
     # Milestone 7, part A: the Apple silicon dylib and the milestone 3 checks natively on a Mac
     # (tests/macos-gate.sh) against it. No Intel Macs. Unsigned: release.yml signs.

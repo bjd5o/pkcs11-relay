@@ -23,16 +23,20 @@ trap cleanup EXIT INT TERM
 # shellcheck source=tests/sim-lib.sh
 . "$ROOT/tests/sim-lib.sh"
 
-step "build the relay and test tools"
-cargo build -q -p relay-server -p relay-test-approver -p relayctl
-step "build RelayFFI.xcframework (test card)"
-FEATURES=test-card PROFILE=dev apps/apple/build-xcframework.sh
-(cd apps/apple && xcodegen -q)
-
 pick=$(pick_simulator iPhone "$SIM")
 UDID=${pick%% *}
 SIM=${pick#* }
 DEST="platform=iOS Simulator,id=$UDID"
+boot_simulator "$UDID"
+
+step "build the relay and test tools"
+cargo build -q -p relay-server -p relay-test-approver -p relayctl
+step "build RelayFFI.xcframework (test card)"
+# Only the slices this test uses: the simulator, and macOS for the Swift bindings. CI builds the
+# device slice and links it into the app in its own job (apple-device).
+FEATURES=test-card PROFILE=dev TARGETS="aarch64-apple-ios-sim aarch64-apple-darwin" \
+  apps/apple/build-xcframework.sh
+(cd apps/apple && xcodegen -q)
 
 step "build the app and UI tests for '$SIM'"
 xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme RelayApprover \
@@ -67,6 +71,9 @@ step "client (pairs, then submits one decrypt)"
 target/debug/relay-test-approver sim-client --config "$W/gate.toml" --timeout-secs 900 >"$W/client.log" 2>&1 &
 CLIENT_PID=$!
 
+step "wait for '$SIM' to finish booting"
+xcrun simctl bootstatus "$UDID" -b >/dev/null
+
 step "UI test on '$SIM'"
 TEST_RUNNER_RELAY_TEST_LINK="$LINK" \
 TEST_RUNNER_RELAY_TEST_ROOTS="$(cat "$W/attestation-root.pem")" \
@@ -78,10 +85,13 @@ xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme RelayApprover \
   -only-testing:RelayApproverUITests \
   SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) DEBUG RELAY_TEST_CARD' \
   test-without-building >"$W/xcodebuild.log" 2>&1 || {
+    ui_timeline "$W/xcodebuild.log"
     grep -E "error|failed|XCTAssert" "$W/xcodebuild.log" | tail -30
     echo "--- client"; cat "$W/client.log"; echo "--- relay"; tail -20 "$W/relay.log"
     exit 1
   }
+
+ui_timeline "$W/xcodebuild.log"
 
 if wait "$CLIENT_PID"; then
   CLIENT_PID=""
