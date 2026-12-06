@@ -315,3 +315,13 @@ Decision (Brian): automate the release in `.github/workflows/release.yml`. It si
 - In CI, notarization uses an App Store Connect API key rather than an app-specific password: it is scoped to the team and revocable on its own.
 - After publishing, the workflow installs the release with mise (macOS and Linux, bypassing mise's version proxy) and the flake.
 - A tag `vX.Y.Z-pre` (e.g. `v0.7.1-rc.1`) is published as a prerelease, for trying the workflow without a real release.
+
+## 2026-12-05: Build caches in CI: crane for the flake, kept Docker cache mounts
+
+Context: with the macOS jobs warm, `integration` (about 10 min) and the flake checks (4 to 5.5 min) set CI's length, almost all of it compiling the same dependencies on every run. The goal is a full run in under 5 minutes without dropping tests.
+Decision (Brian approved both): 
+- The flake builds with crane instead of `rustPlatform.buildRustPackage`: `buildDepsOnly` compiles the dependencies in a derivation that changes only with `Cargo.lock`, the `Cargo.toml` files or the toolchain, and `buildPackage` builds the provider on top. The package's files, install name, deployment target, linked libraries and exported symbols are unchanged; it passes `tests/macos-gate.sh`.
+- CI keeps crane's dependency build and the vendored crate sources between runs: `main` exports them with `nix-store --export` (about 400 MB uncompressed) into `actions/cache`, and later runs import them as root. We didn't use `nix-community/cache-nix-action`, which caches all of `/nix` (several GB per OS against the repository's 10 GB cache limit) and doesn't list Flox's installer as compatible.
+- `integration` keeps the image builds' BuildKit cache mounts (cargo's registry and target directories) between runs with `.github/ci-cache-mounts.sh`, two throwaway `docker buildx build` runs that copy them in and out of an `actions/cache` directory. We didn't use `reproducible-containers/buildkit-cache-dance`, which does the same in a post step that only the combined `actions/cache` can follow. The Dockerfiles change only in naming the registry mount (`id=cargo-registry`).
+- Both caches are saved from `main` only, like rust-cache. Neither changes what is built or tested: a cache miss only makes the run slower.
+
