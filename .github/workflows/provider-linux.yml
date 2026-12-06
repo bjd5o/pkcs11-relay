@@ -1,0 +1,39 @@
+name: provider-linux
+# The Linux provider modules (x86_64 and aarch64, glibc and musl), uploaded as artifacts named
+# librelay_pkcs11-<arch>-<libc>. Called by ci.yml and release.yml, so CI tests exactly the
+# build that ships.
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, libc: gnu, runner: ubuntu-24.04, image: bookworm, setup: "true" }
+          - { arch: aarch64, libc: gnu, runner: ubuntu-24.04-arm, image: bookworm, setup: "true" }
+          # musl targets link statically by default, which rules out a cdylib.
+          - { arch: x86_64, libc: musl, runner: ubuntu-24.04, image: alpine, setup: "apk add --no-cache musl-dev", rustflags: "-C target-feature=-crt-static" }
+          - { arch: aarch64, libc: musl, runner: ubuntu-24.04-arm, image: alpine, setup: "apk add --no-cache musl-dev", rustflags: "-C target-feature=-crt-static" }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
+      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      # JavaScript actions cannot run inside Alpine containers on arm64 runners, so checkout
+      # and upload run on the host and only the build runs in the image.
+      - name: build in rust:${{ env.RUST }}-${{ matrix.image }}
+        env:
+          IMAGE: rust:${{ env.RUST }}-${{ matrix.image }}
+          SETUP: ${{ matrix.setup }}
+          BUILD_RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e RUSTFLAGS="$BUILD_RUSTFLAGS" "$IMAGE" \
+            sh -c "$SETUP && cargo build --release --locked -p relay-pkcs11"
+      - run: cp target/release/librelay_pkcs11.so librelay_pkcs11-${{ matrix.arch }}-${{ matrix.libc }}.so
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: librelay_pkcs11-${{ matrix.arch }}-${{ matrix.libc }}
+          path: librelay_pkcs11-*.so

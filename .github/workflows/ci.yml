@@ -1,108 +1,195 @@
 name: ci
-on: [push, pull_request]
+# Pull requests, and pushes to main (merges). A branch without a PR runs nothing unless started by
+# hand (gh workflow run ci.yml --ref <branch>): pushing to a PR's branch used to start the same
+# jobs twice, once per event. Tags are left to release.yml, which builds what it ships.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+# A new commit on a PR cancels that PR's run still in progress; runs on main all finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  rust:
+  # lint, test and fuzz are independent of each other and of every other job: no job waits for
+  # them. A failure in any of them cancels the run.
+  lint:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write # cancel the run on failure
     steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
       - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      - run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev
       - run: rustup toolchain install "$RUST" --profile minimal -c rustfmt,clippy && rustup default "$RUST"
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Nothing waits for this job, so everything starts at once; if it fails, stop the rest of
+      # the run instead of spending (macOS) runners on a commit that can't merge.
+      - name: cancel the rest of the run
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write # cancel the run on failure
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
+      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      - run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
       - run: cargo test --workspace
+      # Nothing waits for this job, so everything starts at once; if it fails, stop the rest of
+      # the run instead of spending (macOS) runners on a commit that can't merge.
+      - name: cancel the rest of the run
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"
+  fuzz:
+    # The fuzz targets still build (fuzz/ is outside the workspace; running them needs nightly).
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write # cancel the run on failure
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
+      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
       - run: cargo check --manifest-path fuzz/Cargo.toml
+      # Nothing waits for this job, so everything starts at once; if it fails, stop the rest of
+      # the run instead of spending (macOS) runners on a commit that can't merge.
+      - name: cancel the rest of the run
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"
   integration:
     runs-on: ubuntu-latest
-    needs: rust
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker compose -f deploy/compose.test.yml up --build --exit-code-from client
       - if: always()
         run: docker compose -f deploy/compose.test.yml logs --no-color relay approver-a approver-b approver-c
       - if: always()
         run: docker compose -f deploy/compose.test.yml down -v
   provider:
-    needs: rust
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: x86_64, libc: gnu, runner: ubuntu-24.04, image: bookworm, setup: "true" }
-          - { arch: aarch64, libc: gnu, runner: ubuntu-24.04-arm, image: bookworm, setup: "true" }
-          # musl targets link statically by default, which rules out a cdylib.
-          - { arch: x86_64, libc: musl, runner: ubuntu-24.04, image: alpine, setup: "apk add --no-cache musl-dev", rustflags: "-C target-feature=-crt-static" }
-          - { arch: aarch64, libc: musl, runner: ubuntu-24.04-arm, image: alpine, setup: "apk add --no-cache musl-dev", rustflags: "-C target-feature=-crt-static" }
-    runs-on: ${{ matrix.runner }}
+    # The Linux modules; the release workflow builds them the same way.
+    uses: ./.github/workflows/provider-linux.yml
+  # Which slow jobs this change needs: each job lists the paths it ignores and runs unless
+  # every changed file is on its list (.github/ci-changes.sh). Manual runs run everything.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      apple: ${{ steps.match.outputs.apple }}
+      provider-macos: ${{ steps.match.outputs.provider-macos }}
+      flake: ${{ steps.match.outputs.flake }}
     steps:
-      - uses: actions/checkout@v4
-      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
-      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
-      # JavaScript actions cannot run inside Alpine containers on arm64 runners, so checkout
-      # and upload run on the host and only the build runs in the image.
-      - name: build in rust:${{ env.RUST }}-${{ matrix.image }}
-        env:
-          IMAGE: rust:${{ env.RUST }}-${{ matrix.image }}
-          SETUP: ${{ matrix.setup }}
-          BUILD_RUSTFLAGS: ${{ matrix.rustflags }}
-        run: |
-          docker run --rm -v "$PWD:/src" -w /src -e RUSTFLAGS="$BUILD_RUSTFLAGS" "$IMAGE" \
-            sh -c "$SETUP && cargo build --release --locked -p relay-pkcs11"
-      - run: cp target/release/librelay_pkcs11.so librelay_pkcs11-${{ matrix.arch }}-${{ matrix.libc }}.so
-      - uses: actions/upload-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: librelay_pkcs11-${{ matrix.arch }}-${{ matrix.libc }}
-          path: librelay_pkcs11-*.so
-  apple:
+          fetch-depth: 0
+      - id: match
+        env:
+          BASE: ${{ github.event_name != 'workflow_dispatch' && (github.event.pull_request.base.sha || github.event.before) || '' }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: .github/ci-changes.sh "$BASE" "$HEAD"
+  apple-e2e:
     # Milestone 5: the approver app in the iOS simulator against a real relay, with relay-ffi's
-    # software test card (tests/sim-e2e.sh). Milestone 7: the provider's sample app
-    # (tests/sim-provider.sh). No YubiKey, no signing.
-    needs: rust
+    # software test card (tests/sim-e2e.sh). No YubiKey, no signing.
+    needs: changes
+    if: needs.changes.outputs.apple == 'true'
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
       - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
       - run: |
           rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
           rustup default "$RUST"
+      # Compiled dependencies, keyed on Cargo.lock and the toolchain; saved by runs on main only,
+      # so PRs reuse main's cache and don't fill the repository's cache quota.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: brew install xcodegen
       - run: tests/sim-e2e.sh
-      # Milestone 7: the provider's sample app signs in the simulator (tests/sim-provider.sh),
-      # and builds for iOS devices (unsigned).
+  apple-provider:
+    # Milestone 7: the provider's sample app signs in the simulator (tests/sim-provider.sh), and
+    # builds for iOS devices (unsigned).
+    needs: changes
+    if: needs.changes.outputs.apple == 'true'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
+      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      - run: |
+          rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
+          rustup default "$RUST"
+      # Compiled dependencies, keyed on Cargo.lock and the toolchain; saved by runs on main only,
+      # so PRs reuse main's cache and don't fill the repository's cache quota.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: brew install xcodegen
       - run: tests/sim-provider.sh
       - run: >-
           xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme SampleSigner
           -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO build
   provider-macos:
-    # Milestone 7, part A: the Apple silicon dylib, the milestone 3 checks natively on a Mac
-    # (tests/macos-gate.sh) against it, and the Nix flake. No Intel Macs. Unsigned: signing and
-    # notarization stay with Brian (deploy/macos/notarize.sh).
-    needs: rust
+    # Milestone 7, part A: the Apple silicon dylib and the milestone 3 checks natively on a Mac
+    # (tests/macos-gate.sh) against it. No Intel Macs. Unsigned: release.yml signs.
+    needs: changes
+    if: needs.changes.outputs.provider-macos == 'true'
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
       - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
       - run: |
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"
-      # Flox for the gate's callers (.flox/env); its installer also brings Nix for the flake.
-      - uses: flox/install-flox-action@v2
+      # Compiled dependencies, keyed on Cargo.lock and the toolchain; saved by runs on main only,
+      # so PRs reuse main's cache and don't fill the repository's cache quota.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Flox for the gate's callers (.flox/env).
+      - uses: flox/install-flox-action@5bb9eaaffbeaa699a8251a1ae21ecf4c8e0e37d4 # v2.7.0
       - run: deploy/macos/build-provider.sh
       - run: MOD=dist/librelay_pkcs11-aarch64-apple-darwin.dylib flox activate -- tests/macos-gate.sh
-      # The runner's Nix doesn't enable flakes by default.
-      - run: nix --extra-experimental-features 'nix-command flakes' flake check
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: librelay_pkcs11-macos
           path: dist/librelay_pkcs11-*.dylib
+  flake-macos:
+    # The flake's aarch64-darwin package and the Rust version check, beside provider-macos.
+    needs: changes
+    if: needs.changes.outputs.flake == 'true'
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: flox/install-flox-action@5bb9eaaffbeaa699a8251a1ae21ecf4c8e0e37d4 # v2.7.0
+      # The runner's Nix doesn't enable flakes by default.
+      - run: nix --extra-experimental-features 'nix-command flakes' flake check
   flake-linux:
     # The flake's Linux package and the Rust version check (mise.toml = nixpkgs' rustc).
+    needs: changes
+    if: needs.changes.outputs.flake == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: flox/install-flox-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: flox/install-flox-action@5bb9eaaffbeaa699a8251a1ae21ecf4c8e0e37d4 # v2.7.0
       # The runner's Nix doesn't enable flakes by default.
       - run: nix --extra-experimental-features 'nix-command flakes' flake check

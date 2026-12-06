@@ -23,15 +23,28 @@ trap cleanup EXIT INT TERM
 # shellcheck source=tests/sim-lib.sh
 . "$ROOT/tests/sim-lib.sh"
 
-echo "== build"
+step "build the relay and test tools"
 cargo build -q -p relay-server -p relay-test-approver -p relayctl
+step "build RelayFFI.xcframework (test card)"
 FEATURES=test-card PROFILE=dev apps/apple/build-xcframework.sh
 (cd apps/apple && xcodegen -q)
 
-pick_simulator iPhone "$SIM"
+pick=$(pick_simulator iPhone "$SIM")
+UDID=${pick%% *}
+SIM=${pick#* }
+DEST="platform=iOS Simulator,id=$UDID"
 
-echo "== fixtures and relay on https://localhost:$PORT"
-start_relay
+step "build the app and UI tests for '$SIM'"
+xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme RelayApprover \
+  -destination "$DEST" \
+  SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) DEBUG RELAY_TEST_CARD' \
+  build-for-testing >"$W/xcodebuild-build.log" 2>&1 || {
+    grep -E "error|failed" "$W/xcodebuild-build.log" | tail -30
+    exit 1
+  }
+
+step "fixtures and relay on https://localhost:$PORT"
+RELAY_PID=$(start_relay "$W" "$PORT")
 
 # The setup link, exactly as a person would make it (checks the live relay first).
 target/debug/relayctl app-link --no-input --relay-url "https://localhost:$PORT" \
@@ -50,11 +63,11 @@ for f in sorted(os.listdir(d)):
 print(json.dumps({"pin": pin, "slots": slots}))
 PY
 
-echo "== client (pairs, then submits one decrypt)"
+step "client (pairs, then submits one decrypt)"
 target/debug/relay-test-approver sim-client --config "$W/gate.toml" --timeout-secs 900 >"$W/client.log" 2>&1 &
 CLIENT_PID=$!
 
-echo "== UI test on '$SIM'"
+step "UI test on '$SIM'"
 TEST_RUNNER_RELAY_TEST_LINK="$LINK" \
 TEST_RUNNER_RELAY_TEST_ROOTS="$(cat "$W/attestation-root.pem")" \
 TEST_RUNNER_RELAY_TEST_KEYSERVER="http://127.0.0.1:9" \
@@ -64,7 +77,7 @@ xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme RelayApprover \
   -destination "$DEST" \
   -only-testing:RelayApproverUITests \
   SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) DEBUG RELAY_TEST_CARD' \
-  test >"$W/xcodebuild.log" 2>&1 || {
+  test-without-building >"$W/xcodebuild.log" 2>&1 || {
     grep -E "error|failed|XCTAssert" "$W/xcodebuild.log" | tail -30
     echo "--- client"; cat "$W/client.log"; echo "--- relay"; tail -20 "$W/relay.log"
     exit 1
@@ -73,7 +86,7 @@ xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme RelayApprover \
 if wait "$CLIENT_PID"; then
   CLIENT_PID=""
   cat "$W/client.log"
-  echo "simulator end-to-end passed"
+  step "simulator end-to-end passed"
 else
   CLIENT_PID=""
   echo "client failed:"; cat "$W/client.log"; exit 1

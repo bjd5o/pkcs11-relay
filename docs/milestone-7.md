@@ -125,7 +125,7 @@ Only the macOS release archive needs this, and only for browser downloads. Brian
 | Minimum macOS | 13.0 (`MACOSX_DEPLOYMENT_TARGET=13.0`) for the release build | Covers every Mac Apple still updates; the approver app needs 14, but the provider doesn't use anything newer than 13 |
 | Install name | `@rpath/librelay_pkcs11.dylib` | Callers load it by path through `dlopen`, so the install name only matters for tools that link it |
 | Signing | Flake and mise installs: the linker's ad-hoc signature. macOS release archive: Developer ID Application, hardened runtime (`codesign --options runtime --timestamp`), identity from Brian's keychain | See "Distribution" |
-| Notarization | macOS release archive only, local, through the `Relay Notary` keychain profile; not in CI | CI would need Apple credentials as secrets, which isn't worth it for the MVP |
+| Notarization | macOS release archive only. Locally through the `Relay Notary` keychain profile; in the release workflow only if its signing secrets are set (Brian, 2026-12-04; `docs/decisions.md`) | Keeping the Developer ID key off GitHub stays the default; CI signing is opt-in |
 | CI artifact | An unsigned Apple silicon dylib from a `macos-15` job, plus the native gate script | Proves it builds and works with third-party callers |
 | CI tools on macOS | The project Flox environment (`flox activate -- tests/macos-gate.sh`), installed on the runner with Flox's GitHub action | The same tools Brian uses locally; no Homebrew anywhere |
 | Intel Macs | Not supported: no x86_64 slice, no `x86_64-darwin` flake package | Brian's call (2026-11-20); no Intel Mac to test on, and GitHub's Intel runners are being retired |
