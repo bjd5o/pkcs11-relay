@@ -29,10 +29,14 @@ trap cleanup EXIT INT TERM
 . "$ROOT/tests/sim-lib.sh"
 # Temporary diagnostic (PR 8): why cargo rebuilds dependencies here in CI despite a warm cache.
 fingerprint_build() {
+  echo "restored: $(find target/debug/.fingerprint -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')" \
+    "host fingerprints; $(du -sh target/* 2>/dev/null | tr '\n\t' '; ')"
   CARGO_LOG=cargo::core::compiler::fingerprint=info cargo build -q "$@" 2>"$W/fingerprint.log" ||
     { tail -50 "$W/fingerprint.log"; return 1; }
-  echo "cargo rebuilt $(grep -c 'fingerprint dirty for' "$W/fingerprint.log") units; the first:"
-  grep -E "fingerprint dirty for|    dirty: " "$W/fingerprint.log" | sed -E 's/^.*(fingerprint dirty for|dirty:)/\1/' | cut -c1-260 | head -24
+  echo "cargo: $(grep -c 'fingerprint dirty for' "$W/fingerprint.log") dirty," \
+    "$(grep -c 'fingerprint error for' "$W/fingerprint.log") with no usable fingerprint; the first:"
+  grep -E "fingerprint (dirty|error) for|    (dirty|err): " "$W/fingerprint.log" |
+    sed -E 's/^.*(fingerprint (dirty|error) for|(dirty|err):)/\1/' | cut -c1-260 | head -30
 }
 
 pick=$(pick_simulator iPad "$SIM")
