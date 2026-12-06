@@ -27,17 +27,6 @@ cleanup() {
 trap cleanup EXIT INT TERM
 # shellcheck source=tests/sim-lib.sh
 . "$ROOT/tests/sim-lib.sh"
-# Temporary diagnostic (PR 8): why cargo rebuilds dependencies here in CI despite a warm cache.
-fingerprint_build() {
-  ( while sleep 20; do
-      echo "load: $(sysctl -n vm.loadavg); top CPU: $(ps -Ao pcpu=,comm= -r | head -4 | sed -E 's|  +| |g; s|/[^ ]*/||' | tr '\n' ';')"
-    done ) &
-  sampler=$!
-  CARGO_LOG=cargo::core::compiler::fingerprint=info cargo build "$@" 2>"$W/fingerprint.log" ||
-    { kill "$sampler"; tail -50 "$W/fingerprint.log"; return 1; }
-  kill "$sampler"
-  grep -E '^ *(Compiling|Finished)' "$W/fingerprint.log"
-}
 
 pick=$(pick_simulator iPad "$SIM")
 UDID=${pick%% *}
@@ -46,7 +35,7 @@ DEST="platform=iOS Simulator,id=$UDID"
 boot_simulator "$UDID"
 
 step "build the relay and test approver"
-fingerprint_build -p relay-server -p relay-test-approver
+cargo build -q -p relay-server -p relay-test-approver
 step "build RelayPKCS11.xcframework"
 # Only the simulator slice; CI builds the device slice and the device app in apple-device.
 PROFILE=dev TARGETS=aarch64-apple-ios-sim apps/apple/build-provider-xcframework.sh
