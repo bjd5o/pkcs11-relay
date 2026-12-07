@@ -8,6 +8,7 @@ Step 0 of `docs/pqc-plan.md`. Throwaway code, not in the Cargo workspace and not
 | 0(b) dual Enclave client keys from the keychain extension, locked | `prototypes/ctk`, check P12 | Brian, iPhone, 2026-12-07 | **Pass** on the iPhone, in front and locked; Mac not run |
 | 0(c) SecP384r1MLKEM1024 in rustls | `tls-group/` | Claude, 2026-12-06 | **Pass**, 7 of 7 interop checks with OpenSSL 3.6.0 |
 | 0(d) the provider's Swift Enclave shim in other processes | `enclave-shim/` | Claude, 2026-12-06 | **Pass** in 4 hosts |
+| Spike: Secure Enclave P-384 | `prototypes/ctk`, check P13; `se-p384/run.sh` on the Mac | Claude (Mac), Brian (iPhone), 2026-12-07 | **Pass** on the Mac and the iPhone. P14 (with ML-DSA-87 behind one Face ID): **pass** on the iPhone. Unsupported by Apple |
 
 ## 0(c): `tls-group`
 
