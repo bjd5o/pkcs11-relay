@@ -1,0 +1,18 @@
+# Prototype 0(d) of docs/pqc-plan.md: a Swift CryptoKit shim linked into a Rust PKCS#11-shaped
+# dylib, to see whether the provider can make and use Secure Enclave P-256 and ML-DSA-87 keys
+# from inside other programs. Not part of the workspace. macOS 26+ on Apple silicon only.
+[package]
+name = "pqc-enclave-shim"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[lib]
+name = "pqc_se_probe"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc"] }
+p256 = { version = "=0.14.0", features = ["ecdsa"] }
