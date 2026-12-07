@@ -133,6 +133,25 @@ final class Model: NSObject, ObservableObject, UNUserNotificationCenterDelegate 
         refresh()
     }
 
+    /// P12: make the dual extension keys and try them from the app first.
+    func makeDualExtensionKeys() {
+        do {
+            Log.write("app", "P12 keys \(try DualKeys.make(.extensionKey))")
+            Log.write("app", "P12 from the app, \(try DualKeys.signBoth(.extensionKey, context: nil))")
+        } catch {
+            Log.write("app", "P12 FAILED: \(error.localizedDescription)")
+        }
+        refresh()
+    }
+
+    /// P11: dual device keys behind one Face ID.
+    func runBiometricDual() {
+        Task { @MainActor in
+            for line in await DualKeys.biometricRun() { Log.write("app", line) }
+            refresh()
+        }
+    }
+
     /// Are this token's keys really in the keychain?
     func checkPublished() {
         var q: [String: Any] = [
@@ -428,6 +447,8 @@ struct ContentView: View {
                     Toggle("Set operation constraints", isOn: $model.setConstraints)
                     Button("Set up keys and token") { model.setUp() }
                     Button("Make Secure Enclave client key") { model.makeEnclaveKey() }
+                    Button("P11: dual Enclave keys with one Face ID") { model.runBiometricDual() }
+                    Button("P12: make dual Enclave keys for the extension") { model.makeDualExtensionKeys() }
                     Button("Remove token", role: .destructive) { model.removeToken() }
                 }
                 Section("Extension") {

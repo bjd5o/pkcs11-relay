@@ -83,6 +83,17 @@ Setup: **Make Secure Enclave client key** in CTKProto; the log must say `[app] e
 - C, after a restart, before the first unlock: expected to be unavailable; not worth testing by hand unless something else needs it.
 - If it fails: a software key in the same group, as the prototype's other keys.
 
+### P11: dual Enclave device keys behind one Face ID (`docs/pqc-plan.md`, prototype 0(a))
+Needs iOS/macOS 26. Tap **P11: dual Enclave keys with one Face ID** in CTKProto. It makes a Secure Enclave P-256 key and a Secure Enclave ML-DSA-87 key, both with `.privateKeyUsage` + `.biometryCurrentSet` and `WhenUnlockedThisDeviceOnly`, as the approver's device key would be. It evaluates one `LAContext` and signs with both keys twice through that context.
+- Pass: **exactly one** Face ID prompt; `[app] P11 one Face ID, ok: both signed and verified …` and `P11 same context again, ok …`; then `P11 unevaluated context refused, as expected`.
+- Note the two sign times in the log (ML-DSA-87 took about 18 ms on the Mac).
+
+### P12: dual Enclave client keys used from the extension (prototype 0(b), P10 for the dual keys)
+Needs iOS/macOS 26. Setup: tap **P12: make dual Enclave keys for the extension**; the log must say `[app] P12 keys made …` and `[app] P12 from the app, ok …`. Both keys carry `.privateKeyUsage` only, with `AfterFirstUnlockThisDeviceOnly`. Their wrapped blobs are generic-password items in the shared keychain group. Mode `enclaveDual`. Each call signs a test message with both keys inside the extension, checks them, then answers with the software key.
+- A, in front: sign from CTKCaller. Pass: `[ext] P12 dual enclave: ok …`, no Face ID prompt, `sign ok`.
+- B, locked: **Run after delay**, lock the phone, wait, unlock, read the log. Pass: the `[ext] P12 dual enclave: ok` line's time falls while it was locked.
+- If either fails, stop: the keychain extension design depends on it (decisions, 2026-12-06).
+
 ## Results
 
 | Check | iPhone | iPad | Mac | Notes |
@@ -98,6 +109,8 @@ Setup: **Make Secure Enclave client key** in CTKProto; the log must say `[app] e
 | P9 iOS 26 NFC | Not working here, cause unknown | – | – | Stopped 2026-11-23; no card read, nothing registered |
 | P6b held connection | Pass: 90 s, three runs | | | Throwaway pinned server, Wi-Fi; not rustls |
 | P10 Enclave client key | Pass, in front and locked | | | Brian's report; log not kept here |
+| P11 dual Enclave keys, one Face ID | | – | | `docs/pqc-plan.md` 0(a) |
+| P12 dual Enclave keys from the extension | | | | 0(b); in front and locked |
 
 ### Mac, 2026-11-23 (macOS 27.0.1, no YubiKey attached)
 
