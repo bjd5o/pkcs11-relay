@@ -26,7 +26,7 @@ const PIN: &[u8] = b"123456";
 
 struct EnclaveKey(SoftwareKey);
 impl DeviceKey for EnclaveKey {
-    fn p256_public_key(&self) -> Vec<u8> {
+    fn classical_public_key(&self) -> Vec<u8> {
         self.0.public_key().dual_parts().unwrap().0
     }
     fn mldsa87_public_key(&self) -> Vec<u8> {
@@ -453,13 +453,15 @@ fn the_app_surface_end_to_end() {
         setup_link: Some(ipad_link),
         ..config.clone()
     };
-    let ipad_auth = SoftwareKey::generate_dual();
+    // Test only: this second device's keys take the P-256 fallback, so one flow covers both
+    // dual shapes. The real iPad app, like the iPhone, prefers P-384 Enclave keys.
+    let ipad_auth = SoftwareKey::generate_dual_p256();
     let ipad_auth_pem = ipad_auth.to_pkcs8_pem().unwrap();
-    let ipad_admin = SoftwareKey::generate_dual();
+    let ipad_admin = SoftwareKey::generate_dual_p256();
     let ipad_admin_pem = ipad_admin.to_pkcs8_pem().unwrap();
     let ipad = Approver::new(
         ipad_cfg,
-        Arc::new(EnclaveKey(SoftwareKey::generate_dual())),
+        Arc::new(EnclaveKey(SoftwareKey::generate_dual_p256())),
         Arc::new(EnclaveKey(ipad_auth)),
         Some(Arc::new(EnclaveKey(ipad_admin))),
         SavedState::default(),

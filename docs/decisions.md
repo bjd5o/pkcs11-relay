@@ -369,3 +369,13 @@ Decision (taken in step 2, following the plan):
 - The approver's unverified fetch of `relay-ca.pem` during setup also uses the hybrid provider, since it talks to the relay.
 - Third-party calls (APNs, ntfy, keyservers, `relay-server healthcheck` without `--ca`) use the aws-lc-rs defaults, installed as the process default in the relay.
 - `ureq` gains its `rustls-webpki-roots` feature (in its old default set), because without it a provider with no `relay_ca_file` would panic on the public roots.
+
+## 2026-12-07: Two dual shapes; P-384 preferred
+
+Context: the classical half of dual keys was P-256 because Apple documents only P-256 for the Secure Enclave (`docs/pqc-plan.md`, "Warning: the P-256 fallback"). Prototypes P13 and P14 (`prototypes/ctk`) showed that Enclave P-384 keys work on the Mac (macOS 27.0.1) and the iPhone (iOS 27.2.1): they refuse export, sign and do ECDH correctly, reload from their wrapped `toid` blob, and sit behind one Face ID with an ML-DSA-87 key. Apple DTS calls anything but P-256 unsupported.
+Decision (Brian: "Accept both, prefer P-384"):
+- A second dual algorithm, `p384+mldsa87`: the P-384 SPKI (120 bytes) followed by the ML-DSA-87 SPKI, 2 734 bytes; signatures are P-384 `r ‖ s` over SHA-384 (96 bytes) followed by ML-DSA-87, 4 723 bytes. `p256+mldsa87` stays.
+- Wherever a dual key is required (client, device, relay-auth, admin-auth), both shapes are accepted. The encoding's length picks the shape, and the classical half must match it.
+- New keys prefer P-384: `SoftwareKey::generate_dual` makes `p384+mldsa87`, and `generate_dual_p256` the fallback. The provider's new file keys are P-384; existing P-256 dual keys keep working. The platform key interface (`DeviceKey`) hands over the classical point (65 or 97 bytes); Enclave code prefers P-384 and falls back to P-256 if the platform refuses (steps 3 and 4).
+- Not changed: the attest key (PIV) and attestation formats, which wait for card support.
+- Risk: an OS release could stop accepting P-384 in the Enclave, or change the `toid` blob. New keys would then fall back to P-256; keys that no longer load mean re-enrolling devices or re-pairing clients.

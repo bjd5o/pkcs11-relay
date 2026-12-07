@@ -448,7 +448,7 @@ mod tests {
         let back = ClientGrant::decode(signed.bytes()).unwrap();
         assert_eq!(back.fields, g);
         assert_eq!(back.bytes(), signed.bytes());
-        // A dual client key is 2 705 bytes.
+        // A dual client key is 2 705 or 2 734 bytes.
         assert!(signed.bytes().len() < 4_096);
         assert!(g
             .to_be_signed()

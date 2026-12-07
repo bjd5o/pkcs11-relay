@@ -62,7 +62,7 @@ fn binding(context: &str, device_id: &str, key: &PublicKey) -> Vec<u8> {
 }
 
 /// Check that `device_key` vouched for `auth_key` as this device's relay-auth key. Both keys
-/// are dual P-256 + ML-DSA-87 keys (Secure Enclave and similar).
+/// are dual keys (Secure Enclave and similar).
 pub fn verify_auth_key_binding(
     device_key: &PublicKey,
     device_id: &str,
@@ -75,8 +75,8 @@ pub fn verify_auth_key_binding(
         .map_err(|_| Error::Crypto("auth key binding signature does not verify".into()))
 }
 
-/// Check that `device_key` vouched for `admin_key` as this device's admin-auth key. Dual
-/// P-256 + ML-DSA-87.
+/// Check that `device_key` vouched for `admin_key` as this device's admin-auth key. Both keys
+/// are dual keys.
 pub fn verify_admin_key_binding(
     device_key: &PublicKey,
     device_id: &str,

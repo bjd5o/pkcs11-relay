@@ -190,5 +190,7 @@ Found during the gates; out of scope for the MVP.
 - [x] Step 2: rustls, webpki, reqwest, ureq and axum-server on aws-lc-rs (ring is gone); `relay_core::tls` with the SecP384r1MLKEM1024 group and a TLS 1.3, hybrid-only provider, used by the relay listener, the provider, the approver and the test approver; third-party calls keep the aws-lc-rs defaults; a test that the relay refuses classical, X25519MLKEM768, pure ML-KEM and TLS 1.2 clients
 - [x] Step 2, Docker gate (2026-12-07): milestone 2 and 3 gates pass with every link on SecP384r1MLKEM1024; the static musl relay builds aws-lc-sys with no Dockerfile change. `tests/macos-gate.sh` and `tests/sim-lib.sh` poll health with `relay-server healthcheck`, since curl can't offer the group (scripts not rerun)
 - [ ] Step 1, RFC 9980 verification: blocked on an rPGP release that builds with `ml-kem` 0.3 (decisions, 2026-12-06)
-- [ ] Open item: move the classical half of dual signatures from P-256 to a stronger curve once the Secure Enclave supports one
+- [x] Spike P13/P14: Secure Enclave P-384 keys work on the Mac and the iPhone, also behind one Face ID with ML-DSA-87 (unsupported by Apple; `prototypes/ctk`)
+- [x] `p384+mldsa87` dual keys in relay-core, preferred for new keys; `p256+mldsa87` still accepted (decisions, 2026-12-07)
+- [ ] Enclave code prefers P-384 with a P-256 fallback (steps 3 and 4)
 

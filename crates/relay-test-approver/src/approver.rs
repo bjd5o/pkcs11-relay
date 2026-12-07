@@ -126,7 +126,7 @@ fn load_or_create_device_key(dir: &Path) -> Result<SoftwareKey, String> {
     if let Ok(pem) = std::fs::read_to_string(&path) {
         return SoftwareKey::from_pkcs8_pem(&pem).map_err(|e| e.to_string());
     }
-    // Software dual P-256 + ML-DSA-87 device key: the test stand-in for the Secure Enclave or a
+    // Software dual P-384 + ML-DSA-87 device key: the test stand-in for the Secure Enclave or a
     // TPM.
     let k = SoftwareKey::generate_dual();
     std::fs::write(

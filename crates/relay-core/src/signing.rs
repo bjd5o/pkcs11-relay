@@ -17,8 +17,8 @@ pub(crate) fn rng() -> UnwrapErr<getrandom::SysRng> {
     UnwrapErr(getrandom::SysRng)
 }
 
-/// A software Ed25519, P-256 or dual (P-256 + ML-DSA-87) signing key. Private material is
-/// zeroized on drop by the underlying crates.
+/// A software Ed25519, P-256 or dual (P-256 or P-384, plus ML-DSA-87) signing key. Private
+/// material is zeroized on drop by the underlying crates.
 pub enum SoftwareKey {
     Ed25519(ed25519_dalek::SigningKey),
     P256(p256::ecdsa::SigningKey),
@@ -27,8 +27,19 @@ pub enum SoftwareKey {
 
 /// The two halves of a software dual key (wire-format §2).
 pub struct DualSigningKey {
-    p256: p256::ecdsa::SigningKey,
+    classical: ClassicalSigningKey,
     mldsa87: ml_dsa::SigningKey<ml_dsa::MlDsa87>,
+}
+
+enum ClassicalSigningKey {
+    P256(p256::ecdsa::SigningKey),
+    P384(p384::ecdsa::SigningKey),
+}
+
+fn mldsa87_from_fresh_seed() -> ml_dsa::SigningKey<ml_dsa::MlDsa87> {
+    let mut seed = Zeroizing::new(ml_dsa::Seed::default());
+    random_bytes(seed.as_mut_slice());
+    ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed(&seed)
 }
 
 impl SoftwareKey {
@@ -44,19 +55,31 @@ impl SoftwareKey {
         )
     }
 
-    /// A dual key: a P-256 key and an ML-DSA-87 key from a fresh 32-byte seed.
+    /// The preferred dual key, `p384+mldsa87`: a P-384 key and an ML-DSA-87 key from a fresh
+    /// 32-byte seed (decisions, 2026-12-07).
     pub fn generate_dual() -> Self {
+        let p384 = <p384::ecdsa::SigningKey as p384::elliptic_curve::Generate>::generate_from_rng(
+            &mut rng(),
+        );
+        SoftwareKey::Dual(Box::new(DualSigningKey {
+            classical: ClassicalSigningKey::P384(p384),
+            mldsa87: mldsa87_from_fresh_seed(),
+        }))
+    }
+
+    /// The fallback dual key, `p256+mldsa87`, for platforms that can't make P-384 keys.
+    pub fn generate_dual_p256() -> Self {
         let p256 = <p256::ecdsa::SigningKey as p256::elliptic_curve::Generate>::generate_from_rng(
             &mut rng(),
         );
-        let mut seed = Zeroizing::new(ml_dsa::Seed::default());
-        random_bytes(seed.as_mut_slice());
-        let mldsa87 = ml_dsa::SigningKey::<ml_dsa::MlDsa87>::from_seed(&seed);
-        SoftwareKey::Dual(Box::new(DualSigningKey { p256, mldsa87 }))
+        SoftwareKey::Dual(Box::new(DualSigningKey {
+            classical: ClassicalSigningKey::P256(p256),
+            mldsa87: mldsa87_from_fresh_seed(),
+        }))
     }
 
-    /// Load a PKCS#8 PEM private key (Ed25519 or P-256), or a dual key: a P-256 block followed
-    /// by an ML-DSA-87 block (seed form, RFC 9881).
+    /// Load a PKCS#8 PEM private key (Ed25519 or P-256), or a dual key: a P-256 or P-384 block
+    /// followed by an ML-DSA-87 block (seed form, RFC 9881).
     pub fn from_pkcs8_pem(pem: &str) -> Result<Self> {
         const BEGIN: &str = "-----BEGIN PRIVATE KEY-----";
         if pem.matches(BEGIN).count() == 2 {
@@ -64,10 +87,23 @@ impl SoftwareKey {
                 .find(BEGIN)
                 .map(|i| i + BEGIN.len())
                 .expect("two blocks");
-            let p256 = <p256::ecdsa::SigningKey as p256::pkcs8::DecodePrivateKey>::from_pkcs8_pem(
-                &pem[..second],
-            )
-            .map_err(|_| Error::InvalidKey("the first block of a dual key must be P-256".into()))?;
+            let first = &pem[..second];
+            let classical = if let Ok(k) =
+                <p384::ecdsa::SigningKey as p384::pkcs8::DecodePrivateKey>::from_pkcs8_pem(first)
+            {
+                ClassicalSigningKey::P384(k)
+            } else {
+                ClassicalSigningKey::P256(
+                    <p256::ecdsa::SigningKey as p256::pkcs8::DecodePrivateKey>::from_pkcs8_pem(
+                        first,
+                    )
+                    .map_err(|_| {
+                        Error::InvalidKey(
+                            "the first block of a dual key must be P-256 or P-384".into(),
+                        )
+                    })?,
+                )
+            };
             let mldsa87 = <ml_dsa::SigningKey<ml_dsa::MlDsa87> as p256::pkcs8::DecodePrivateKey>::from_pkcs8_pem(
                 &pem[second..],
             )
@@ -75,7 +111,7 @@ impl SoftwareKey {
                 Error::InvalidKey("the second block of a dual key must be ML-DSA-87".into())
             })?;
             return Ok(SoftwareKey::Dual(Box::new(DualSigningKey {
-                p256,
+                classical,
                 mldsa87,
             })));
         }
@@ -103,7 +139,11 @@ impl SoftwareKey {
                 .map_err(|e| Error::InvalidKey(e.to_string()))?,
             SoftwareKey::P256(k) => k.to_pkcs8_pem(le).map_err(err)?,
             SoftwareKey::Dual(d) => {
-                let mut both = Zeroizing::new(d.p256.to_pkcs8_pem(le).map_err(err)?.to_string());
+                let first = match &d.classical {
+                    ClassicalSigningKey::P256(k) => k.to_pkcs8_pem(le).map_err(err)?,
+                    ClassicalSigningKey::P384(k) => k.to_pkcs8_pem(le).map_err(err)?,
+                };
+                let mut both = Zeroizing::new(first.to_string());
                 both.push_str(&d.mldsa87.to_pkcs8_pem(le).map_err(err)?);
                 return Ok(both);
             }
@@ -121,19 +161,25 @@ impl SoftwareKey {
             }
             SoftwareKey::Dual(d) => {
                 let m: &ml_dsa::VerifyingKey<ml_dsa::MlDsa87> = d.mldsa87.as_ref();
-                return PublicKey::dual_from_parts(
-                    d.p256.verifying_key().to_sec1_point(false).as_bytes(),
-                    &m.encode(),
-                )
-                .expect("own public key is canonical");
+                let point = match &d.classical {
+                    ClassicalSigningKey::P256(k) => {
+                        k.verifying_key().to_sec1_point(false).as_bytes().to_vec()
+                    }
+                    ClassicalSigningKey::P384(k) => {
+                        k.verifying_key().to_sec1_point(false).as_bytes().to_vec()
+                    }
+                };
+                return PublicKey::dual_from_parts(&point, &m.encode())
+                    .expect("own public key is canonical");
             }
         }
         .expect("encoding a valid public key cannot fail");
         PublicKey::from_spki(der.as_bytes()).expect("own public key is canonical")
     }
 
-    /// Sign protocol bytes (wire-format §1.4). A dual key signs `msg` with both halves; the
-    /// ML-DSA-87 half is hedged (randomized) with an empty context.
+    /// Sign protocol bytes (wire-format §1.4). A dual key signs `msg` with both halves: ECDSA
+    /// P-256/SHA-256 or P-384/SHA-384 as `r || s`, then ML-DSA-87, hedged (randomized) with an
+    /// empty context.
     pub fn sign(&self, msg: &[u8]) -> Signature {
         let p256_sign = |k: &p256::ecdsa::SigningKey| {
             use p256::ecdsa::signature::Signer;
@@ -147,7 +193,14 @@ impl SoftwareKey {
             }
             SoftwareKey::P256(k) => p256_sign(k),
             SoftwareKey::Dual(d) => {
-                let mut out = p256_sign(&d.p256);
+                let mut out = match &d.classical {
+                    ClassicalSigningKey::P256(k) => p256_sign(k),
+                    ClassicalSigningKey::P384(k) => {
+                        use p384::ecdsa::signature::Signer;
+                        let sig: p384::ecdsa::Signature = k.sign(msg);
+                        sig.to_bytes().to_vec()
+                    }
+                };
                 let m = d
                     .mldsa87
                     .expanded_key()
@@ -162,8 +215,8 @@ impl SoftwareKey {
 }
 
 /// A key that signs for this approver device: the Secure Enclave, Android Keystore or a TPM in
-/// the apps, a [`SoftwareKey`] in tests. A dual key: P-256 `r || s` followed by a pure
-/// ML-DSA-87 signature, both over the message (wire-format §1.4). Platform code only signs
+/// the apps, a [`SoftwareKey`] in tests. A dual key: P-256 or P-384 `r || s` followed by a
+/// pure ML-DSA-87 signature, both over the message (wire-format §1.4). Platform code only signs
 /// bytes the core hands it.
 pub trait DeviceSigner: Send + Sync {
     fn public_key(&self) -> PublicKey;
@@ -203,6 +256,7 @@ mod tests {
             SoftwareKey::generate_ed25519(),
             SoftwareKey::generate_p256(),
             SoftwareKey::generate_dual(),
+            SoftwareKey::generate_dual_p256(),
         ] {
             let sig = key.sign(b"hello");
             key.public_key()

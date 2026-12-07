@@ -76,7 +76,9 @@ impl SlotKey {
             Algorithm::Ed25519 => SlotKey::Ed25519(ed25519_dalek::SigningKey::generate(&mut rng)),
             // A dual key spans two PIV slots; the softcard gains them with PIV ML-DSA support
             // (docs/pqc-plan.md, step 5). No caller asks for one yet.
-            Algorithm::P256MlDsa87 => panic!("a dual key does not fit in one PIV slot"),
+            Algorithm::P256MlDsa87 | Algorithm::P384MlDsa87 => {
+                panic!("a dual key does not fit in one PIV slot")
+            }
         }
     }
 

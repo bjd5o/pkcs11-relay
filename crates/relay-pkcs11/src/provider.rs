@@ -71,7 +71,7 @@ impl Object {
             Algorithm::X25519 => CKK_EC_MONTGOMERY,
             Algorithm::Ed25519 => CKK_EC_EDWARDS,
             // `Role::allows` keeps dual keys out of manifests, so no object has one.
-            Algorithm::P256MlDsa87 => CKK_VENDOR_DEFINED,
+            Algorithm::P256MlDsa87 | Algorithm::P384MlDsa87 => CKK_VENDOR_DEFINED,
         };
         let v = match t {
             CKA_CLASS => ulong(if self.public {

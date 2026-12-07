@@ -127,7 +127,7 @@ pub fn algorithm_id(alg: Algorithm) -> Result<u8> {
         // YubiKey firmware 5.7 and later.
         Algorithm::Ed25519 => Ok(0xe0),
         // A dual key is two PIV keys; no single slot holds one (docs/pqc-plan.md, "Cards").
-        Algorithm::P256MlDsa87 => Err(PivError::InvalidArgument(
+        Algorithm::P256MlDsa87 | Algorithm::P384MlDsa87 => Err(PivError::InvalidArgument(
             "a dual key has no single PIV algorithm".into(),
         )),
     }

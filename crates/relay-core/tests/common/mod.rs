@@ -95,11 +95,13 @@ pub fn generate_fixture() {
         )
         .unwrap();
     }
-    // Device and client identity keys are dual P-256 + ML-DSA-87.
+    // Device and client identity keys are dual. These fixtures keep the P-256 fallback, which
+    // the golden vectors were made with; P-384 dual keys (the preferred shape) are covered by
+    // the unit tests and the integration flows, which generate fresh keys.
     for name in ["device", "rogue-device", "client"] {
         std::fs::write(
             d.join(format!("{name}.pem")),
-            &*SoftwareKey::generate_dual().to_pkcs8_pem().unwrap(),
+            &*SoftwareKey::generate_dual_p256().to_pkcs8_pem().unwrap(),
         )
         .unwrap();
     }

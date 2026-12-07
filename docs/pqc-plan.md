@@ -11,7 +11,7 @@ An attacker who records all traffic, controls the relay and later has a quantum 
 | | Decision |
 |---|---|
 | Signatures | **Dual signatures**: every non-OpenPGP signing key is a pair, ECDSA P-256 plus ML-DSA-87. Both sign the same bytes and both must verify. Covers device, relay-auth, admin-auth and client keys, and the PIV attest key once a card supports ML-DSA |
-| Classical half | P-256 everywhere, whether the key is in a Secure Enclave, a card, a TPM or a file. See "Warning: the P-256 fallback" |
+| Classical half | P-256 everywhere, whether the key is in a Secure Enclave, a card, a TPM or a file. See "Warning: the P-256 fallback". **Superseded 2026-12-07:** P-384 preferred, P-256 accepted (see "Two dual shapes") |
 | Provider client key | In the Secure Enclave whenever one is available, otherwise in a file. Not configurable |
 | Result sealing | HPKE MLKEM1024-P384 hybrid (D3) |
 | TLS | SecP384r1MLKEM1024 (RFC 10024) on `aws-lc-rs` (D4), through our own rustls key-exchange group until rustls ships one (Q2) |
@@ -24,7 +24,7 @@ An attacker who records all traffic, controls the relay and later has a quantum 
 
 The classical half of every dual signature is P-256, chosen because it is the only curve the Secure Enclave and the YubiKey PIV attest slot share. It protects only in one case: ML-DSA-87 is broken by a flaw in the scheme or an implementation, while no quantum computer exists. Then a forgery needs a classical break of P-256, which has about 128-bit security, below the 192 bits of the P-384 used in sealing and TLS.
 
-**Move the classical half to P-384 or stronger as soon as the Secure Enclave supports such a curve.** The algorithm is named in each key's type, so the move adds a key type and re-enrolls devices; nothing else in the format changes. This warning goes into `docs/spec.md` (Keys and messages) and `docs/wire-format.md` §1.4, and `docs/progress.md` carries the upgrade as an open item.
+**Move the classical half to P-384 or stronger as soon as the Secure Enclave supports such a curve.** (2026-12-07: the Enclave makes working P-384 keys, unofficially; keys now prefer P-384 and P-256 stays as the fallback. See "Two dual shapes".) The algorithm is named in each key's type, so the move adds a key type and re-enrolls devices; nothing else in the format changes. This warning goes into `docs/spec.md` (Keys and messages) and `docs/wire-format.md` §1.4, and `docs/progress.md` carries the upgrade as an open item.
 
 ## Inventory
 
@@ -32,9 +32,9 @@ The classical half of every dual signature is P-256, chosen because it is the on
 |---|---|---|---|---|
 | 1 | Manifest signer | OpenPGP v4 via `gpg` (card through gpg-agent) | OpenPGP card | Unchanged, plus RFC 9980 ML-DSA-87+Ed448 (v6) accepted and preferred when a card holds one. This is OpenPGP's own composite, implemented by rPGP. See "Cards" |
 | 2 | Attest key | ECDSA P-256 | YubiKey PIV | Unchanged, plus an ML-DSA-87 slot on the same card when the card supports it, forming a dual key |
-| 3 | Device, relay-auth, admin-auth keys | ECDSA P-256 | Secure Enclave | Dual P-256 + ML-DSA-87, both halves in the Enclave |
-| 4 | Client identity key (provider) | Ed25519 | key file | Dual P-256 + ML-DSA-87: in the Enclave on Macs and iPads that have one, otherwise a file. See "The provider's client key" |
-| 5 | Client identity key (keychain extension, not built) | ECDSA P-256 `SecKey` | Secure Enclave | Dual P-256 + ML-DSA-87 in the Enclave (Q3) |
+| 3 | Device, relay-auth, admin-auth keys | ECDSA P-256 | Secure Enclave | Dual P-384 (P-256 fallback) + ML-DSA-87, both halves in the Enclave |
+| 4 | Client identity key (provider) | Ed25519 | key file | Dual P-384 (P-256 fallback) + ML-DSA-87: in the Enclave on Macs and iPads that have one, otherwise a file. See "The provider's client key" |
+| 5 | Client identity key (keychain extension, not built) | ECDSA P-256 `SecKey` | Secure Enclave | Dual P-384 (P-256 fallback) + ML-DSA-87 in the Enclave (Q3) |
 | 6 | Result sealing | HPKE DHKEM(P-256) `0x0010` | one-time reply key | HPKE MLKEM1024-P384 `0x0051` |
 | 7 | TLS to the relay | rustls + `ring` | relay, provider, app (all Rust `ureq`/`axum-server`) | SecP384r1MLKEM1024 only (Q2) |
 | 8 | YubiKey attestation chain | Yubico's CAs | Yubico | Out of our control; only matters at enrollment |
@@ -43,6 +43,21 @@ The classical half of every dual signature is P-256, chosen because it is the on
 Symmetric parts stay: AES-256-GCM, HKDF-SHA256 and SHA-256 fingerprints.
 
 ## Dual signatures
+
+### Two dual shapes (2026-12-07)
+
+Prototypes P13 and P14 (`prototypes/ctk`) showed that the Secure Enclave on the Mac and the iPhone makes, signs with, reloads and biometrically gates P-384 keys, although Apple documents P-256 only. So there are two dual algorithms:
+
+| Algorithm | Key | Signature | When |
+|---|---|---|---|
+| `p384+mldsa87` | P-384 SPKI (120 B) ‖ ML-DSA-87 SPKI (2 614 B) = 2 734 B | P-384 `r ‖ s` over SHA-384 (96 B) ‖ ML-DSA-87 (4 627 B) = 4 723 B | **Preferred.** Every new key where the platform can make one: software keys, and Enclave keys where creating and reloading a P-384 key works |
+| `p256+mldsa87` | P-256 SPKI (91 B) ‖ ML-DSA-87 SPKI = 2 705 B | P-256 `r ‖ s` over SHA-256 (64 B) ‖ ML-DSA-87 = 4 691 B | Fallback: a platform that can't make P-384 keys, or one where Apple removes it. Existing keys keep working |
+
+- Verifiers accept both wherever a dual key is required. The length of the key's encoding picks the shape, and the parsed classical half must match it. A signature must have the length its signer's shape gives; a P-256 dual signature never verifies under a P-384 dual key, or the reverse.
+- In the Enclave the P-384 half is a `SecKey` (CryptoKit has no `SecureEnclave.P384`), stored as its wrapped blob from the undocumented `toid` attribute and reloaded with `SecKeyCreateWithData`. If that ever stops working, new keys fall back to P-256; keys that can no longer load mean re-enrolling or re-pairing.
+- The rest of this section describes the P-256 shape, as first decided; the P-384 shape differs only in the lengths above.
+
+### The first shape
 
 - **Key:** the P-256 SPKI (91 bytes) followed by the ML-DSA-87 SPKI (2 614 bytes, absent parameters), 2 705 bytes in all. Both parts have fixed lengths and each must be in its canonical DER. Its fingerprint is SHA-256 over that encoding, so it can't collide with a single-SPKI fingerprint. Algorithm name `p256+mldsa87`. (The first draft said a CBOR array; the CBOR subset has arrays only of text strings, so step 1 uses plain concatenation. See decisions, 2026-12-06.)
 - **Signature:** the 64-byte `r ‖ s` per §1.4 followed by the 4 627-byte ML-DSA-87 signature (pure, empty FIPS 204 context, hedged), 4 691 bytes in all. Both are over the same `signed_bytes`, which already start with the message's context string.
@@ -55,7 +70,7 @@ Symmetric parts stay: AES-256-GCM, HKDF-SHA256 and SHA-256 fingerprints.
 - **What is stored:** the Enclave-wrapped blobs (CryptoKit `dataRepresentation`) of both halves, in the file `client_key` names, tagged so the provider knows which kind it holds. The blobs are useless on another device. Anything running as the same user on that Mac can still have the Enclave sign with them, as it could use the file today: approval on the phone stays the gate. No user presence or biometry, because headless clients can't answer a prompt.
 - **No silent fallback.** Once an Enclave key exists, the provider never replaces it. If the Enclave refuses the blob (a restored Mac, a new Enclave), the provider fails with a clear error naming the fix: delete the key and pair again.
 - **How the provider reaches the Enclave:** Security.framework has no ML-DSA key type (macOS 27.2 SDK), so the provider calls CryptoKit through a small Swift static library with C-callable functions (`create`, `public_key`, `sign`), linked into the macOS dylib and the iPadOS XCFramework. It sits behind the signing trait the keychain extension plan already introduces. The unsafe calls stay in the provider's C ABI module, with `SAFETY:` comments. `deploy/macos/build-provider.sh` gains a `swiftc` step; Swift's runtime ships with macOS.
-- **Linux** keeps the file. A TPM could hold the P-256 half later; no TPM does ML-DSA yet.
+- **Linux** keeps the file (P-384 dual). A TPM could hold the classical half later; no TPM does ML-DSA yet.
 
 ## Libraries
 

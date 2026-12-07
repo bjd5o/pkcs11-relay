@@ -339,7 +339,7 @@ Every authenticated relay call carries:
 | `X-Relay-Key` | fingerprint of the signing key (a client identity key, or a device's relay-auth key, §8.4) |
 | `X-Relay-Time` | Unix seconds, ASCII decimal, no leading zeros |
 | `X-Relay-Nonce` | 16 random bytes from the OS CSPRNG, base64 (24 characters) |
-| `X-Relay-Signature` | base64 of the 4 691-byte dual signature (§1.4) |
+| `X-Relay-Signature` | base64 of the dual signature (§1.4): 4 723 bytes for `p384+mldsa87`, 4 691 for `p256+mldsa87` |
 
 Signed bytes (`hash(body)` is SHA-256 of the exact body bytes; an empty body hashes to SHA-256 of the empty string):
 
