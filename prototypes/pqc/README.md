@@ -4,8 +4,8 @@ Step 0 of `docs/pqc-plan.md`. Throwaway code, not in the Cargo workspace and not
 
 | Prototype | Where | Run by | Result |
 |---|---|---|---|
-| 0(a) dual Enclave device keys, one Face ID | `prototypes/ctk`, check P11 | Brian, iPhone and Mac | not run yet |
-| 0(b) dual Enclave client keys from the keychain extension, locked | `prototypes/ctk`, check P12 | Brian, iPhone (and Mac) | not run yet |
+| 0(a) dual Enclave device keys, one Face ID | `prototypes/ctk`, check P11 | Brian, iPhone, 2026-12-07 | **Pass** on the iPhone; Mac not run |
+| 0(b) dual Enclave client keys from the keychain extension, locked | `prototypes/ctk`, check P12 | Brian, iPhone, 2026-12-07 | **Pass** on the iPhone, in front and locked; Mac not run |
 | 0(c) SecP384r1MLKEM1024 in rustls | `tls-group/` | Claude, 2026-12-06 | **Pass**, 7 of 7 interop checks with OpenSSL 3.6.0 |
 | 0(d) the provider's Swift Enclave shim in other processes | `enclave-shim/` | Claude, 2026-12-06 | **Pass** in 4 hosts |
 

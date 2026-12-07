@@ -183,7 +183,7 @@ Found during the gates; out of scope for the MVP.
 - [x] Plan and decisions (Brian, 2026-12-06)
 - [x] Prototype 0(c): SecP384r1MLKEM1024 rustls group over aws-lc-rs; 7 of 7 interop checks with OpenSSL 3.6.0 (`prototypes/pqc/README.md`)
 - [x] Prototype 0(d): Swift CryptoKit shim in a Rust PKCS#11 dylib makes and uses Secure Enclave P-256 and ML-DSA-87 keys in `pkcs11-tool`, Apple's `ssh-keygen` and Python, with no entitlements; RustCrypto verifies CryptoKit's pure ML-DSA-87 signatures. A tampered blob is refused by the Enclave (its plain public key can still be read, which changes nothing: any damage ends in an error and a re-pair)
-- [ ] Prototype 0(a): dual Enclave device keys behind one Face ID (`prototypes/ctk` P11, Brian)
-- [ ] Prototype 0(b): dual Enclave client keys from the keychain extension, locked (`prototypes/ctk` P12, Brian)
+- [x] Prototype 0(a): dual Enclave device keys behind one Face ID pass on the iPhone (`prototypes/ctk` P11, Brian, 2026-12-07): one evaluated `LAContext` signs with both keys twice, and an unevaluated one is refused. Mac not run
+- [x] Prototype 0(b): dual Enclave client keys from the keychain extension pass on the iPhone, in front and locked (`prototypes/ctk` P12, Brian, 2026-12-07). Mac not run
 - [ ] Open item: move the classical half of dual signatures from P-256 to a stronger curve once the Secure Enclave supports one
 

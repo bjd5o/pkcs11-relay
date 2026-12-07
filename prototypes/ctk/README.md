@@ -109,8 +109,8 @@ Needs iOS/macOS 26. Setup: tap **P12: make dual Enclave keys for the extension**
 | P9 iOS 26 NFC | Not working here, cause unknown | – | – | Stopped 2026-11-23; no card read, nothing registered |
 | P6b held connection | Pass: 90 s, three runs | | | Throwaway pinned server, Wi-Fi; not rustls |
 | P10 Enclave client key | Pass, in front and locked | | | Brian's report; log not kept here |
-| P11 dual Enclave keys, one Face ID | | – | | `docs/pqc-plan.md` 0(a) |
-| P12 dual Enclave keys from the extension | | | | 0(b); in front and locked |
+| P11 dual Enclave keys, one Face ID | Pass (2026-12-07) | – | | `docs/pqc-plan.md` 0(a). Both keys signed twice through one evaluated context; an unevaluated one was refused ("User interaction required"). Blobs 569 + 3 102 B; sign 6–9 ms (P-256) + 10–21 ms (ML-DSA-87) |
+| P12 dual Enclave keys from the extension | Pass, in front and locked (2026-12-07) | | | 0(b). `with-cert`, message-X962 SHA-256; the extension signed with both keys, no prompt. Blobs 324 + 2 857 B; sign 7–8 ms + 29–31 ms |
 
 ### Mac, 2026-11-23 (macOS 27.0.1, no YubiKey attached)
 
