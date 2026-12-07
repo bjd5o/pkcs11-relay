@@ -70,8 +70,8 @@ fn app_path_with_a_separate_auth_key() {
     let ca = std::fs::read(dir.join("relay-ca.pem")).unwrap();
     let signer =
         ManifestSigner::from_bytes(&std::fs::read(dir.join("signer.asc")).unwrap()).unwrap();
-    let device: Arc<dyn DeviceSigner> = Arc::new(SoftwareKey::generate_p256()); // the Secure Enclave key
-    let auth: Arc<dyn DeviceSigner> = Arc::new(SoftwareKey::generate_p256()); // the relay-auth key
+    let device: Arc<dyn DeviceSigner> = Arc::new(SoftwareKey::generate_dual()); // the Secure Enclave key
+    let auth: Arc<dyn DeviceSigner> = Arc::new(SoftwareKey::generate_dual()); // the relay-auth key
     let rc = RelayClient::new(&url, Some(&ca), auth.clone()).unwrap();
     let link = relay_test_approver::fixtures::setup_link(&dir, &url, "phone", now()).unwrap();
     let policy = relay_core::hw_attestation::PolicyConfig {
@@ -131,7 +131,7 @@ fn app_path_with_a_separate_auth_key() {
         matches!(by_device.pending("phone", 0), Err(ApproverError::Relay(e)) if e.contains("401"))
     );
     // A binding for a different auth key is refused.
-    let intruder: Arc<dyn DeviceSigner> = Arc::new(SoftwareKey::generate_p256());
+    let intruder: Arc<dyn DeviceSigner> = Arc::new(SoftwareKey::generate_dual());
     let r = RelayClient::new(&url, Some(&ca), intruder)
         .unwrap()
         .register(

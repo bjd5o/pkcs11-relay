@@ -179,7 +179,7 @@ pub fn preview(link: &str, now: u64, opts: &SetupOptions) -> Result<Preview> {
         None => None,
     };
     // 4. The signer key over the pinned connection.
-    let throwaway = Arc::new(relay_core::signing::SoftwareKey::generate_p256());
+    let throwaway = Arc::new(relay_core::signing::SoftwareKey::generate_dual());
     let rc = RelayClient::new(&l.relay, ca_pem.as_deref().map(str::as_bytes), throwaway)?;
     let r = rc.call("GET", "/v1/manifest-signer.asc", b"", "application/json")?;
     if !r.ok() {

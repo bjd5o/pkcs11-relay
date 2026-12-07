@@ -185,5 +185,8 @@ Found during the gates; out of scope for the MVP.
 - [x] Prototype 0(d): Swift CryptoKit shim in a Rust PKCS#11 dylib makes and uses Secure Enclave P-256 and ML-DSA-87 keys in `pkcs11-tool`, Apple's `ssh-keygen` and Python, with no entitlements; RustCrypto verifies CryptoKit's pure ML-DSA-87 signatures. A tampered blob is refused by the Enclave (its plain public key can still be read, which changes nothing: any damage ends in an error and a re-pair)
 - [x] Prototype 0(a): dual Enclave device keys behind one Face ID pass on the iPhone (`prototypes/ctk` P11, Brian, 2026-12-07): one evaluated `LAContext` signs with both keys twice, and an unevaluated one is refused. Mac not run
 - [x] Prototype 0(b): dual Enclave client keys from the keychain extension pass on the iPhone, in front and locked (`prototypes/ctk` P12, Brian, 2026-12-07). Mac not run
+- [x] Step 1, relay-core: dual P-256 + ML-DSA-87 keys and signatures, a `Signature` type, software dual keys, dual-key policy for device, client, relay-auth and admin-auth keys, HPKE MLKEM1024-P384 sealing (`relay-pkcs11/result/v2`), regenerated golden vectors; dependent crates updated, the provider's file key is dual and an old one asks for a re-pair
+- [x] Manifest signer key floor (RSA ≥ 3072, ECDSA P-384/P-521, Ed448) and SHA-384/SHA-512 only, for manifests, setup links and signer status; gpg vectors regenerated with refusal cases (decisions, 2026-12-06)
+- [ ] Step 1, RFC 9980 verification: blocked on an rPGP release that builds with `ml-kem` 0.3 (decisions, 2026-12-06)
 - [ ] Open item: move the classical half of dual signatures from P-256 to a stronger curve once the Secure Enclave supports one
 

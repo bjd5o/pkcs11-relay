@@ -70,6 +70,8 @@ impl Object {
             Algorithm::P256 | Algorithm::P384 => CKK_EC,
             Algorithm::X25519 => CKK_EC_MONTGOMERY,
             Algorithm::Ed25519 => CKK_EC_EDWARDS,
+            // `Role::allows` keeps dual keys out of manifests, so no object has one.
+            Algorithm::P256MlDsa87 => CKK_VENDOR_DEFINED,
         };
         let v = match t {
             CKA_CLASS => ulong(if self.public {
@@ -230,11 +232,19 @@ fn load_or_create_client_key(path: &std::path::Path) -> Result<SoftwareKey, Stri
                     }
                 }
             }
-            SoftwareKey::from_pkcs8_pem(&pem).map_err(|e| format!("client key: {e}"))
+            let key = SoftwareKey::from_pkcs8_pem(&pem).map_err(|e| format!("client key: {e}"))?;
+            // Clients from before dual keys re-pair (docs/pqc-plan.md, cutover).
+            relay_core::keys::require_dual(&key.public_key(), "client").map_err(|e| {
+                format!(
+                    "client key {}: {e}; move it aside and pair again",
+                    path.display()
+                )
+            })?;
+            Ok(key)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // First run: generate the identity key that pairing will register.
-            let key = SoftwareKey::generate_ed25519();
+            let key = SoftwareKey::generate_dual();
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }

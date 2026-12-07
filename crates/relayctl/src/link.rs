@@ -170,7 +170,7 @@ fn sign(s: &LinkSigner<'_>, data: &[u8]) -> Result<Vec<u8>, String> {
                 .args([
                     "--detach-sign",
                     "--digest-algo",
-                    "SHA256",
+                    "SHA512",
                     "--local-user",
                     key,
                     "--output",
@@ -205,7 +205,7 @@ fn sign(s: &LinkSigner<'_>, data: &[u8]) -> Result<Vec<u8>, String> {
 /// Check the live relay: TLS chains to the CA (when pinned), it serves that CA and the same
 /// signer key.
 fn check_relay(url: &str, ca: Option<&[u8]>, fingerprint: &str) -> Result<(), String> {
-    let throwaway = std::sync::Arc::new(relay_core::signing::SoftwareKey::generate_p256());
+    let throwaway = std::sync::Arc::new(relay_core::signing::SoftwareKey::generate_dual());
     let rc = relay_approver::relay::RelayClient::new(url, ca, throwaway)
         .map_err(|e| format!("relay: {e}"))?;
     let get = |path: &str| {

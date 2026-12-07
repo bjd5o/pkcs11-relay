@@ -564,7 +564,7 @@ impl Engine {
             .map_err(|e| ApproverError::Signer(e.to_string()))?;
         Ok(AuthBinding {
             auth_key: auth_key.clone(),
-            signature: sig.to_vec(),
+            signature: sig.into_bytes(),
         })
     }
 
@@ -577,7 +577,7 @@ impl Engine {
             .map_err(|e| ApproverError::Signer(e.to_string()))?;
         Ok(AuthBinding {
             auth_key: admin_key.clone(),
-            signature: sig.to_vec(),
+            signature: sig.into_bytes(),
         })
     }
 

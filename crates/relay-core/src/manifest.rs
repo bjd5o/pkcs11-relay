@@ -80,6 +80,8 @@ impl ManifestSigner {
             |e: pgp::errors::Error| Error::ManifestSignatureInvalid(format!("signer key: {e}"));
         let (key, _) = SignedPublicKey::from_reader_single(Cursor::new(bytes)).map_err(bad)?;
         key.verify_bindings().map_err(bad)?;
+        crate::signer::check_key_floor(&key.primary_key)
+            .map_err(|e| Error::ManifestSignatureInvalid(format!("signer key: {e}")))?;
         Ok(ManifestSigner { key })
     }
 
@@ -109,8 +111,8 @@ impl ManifestSigner {
             return Err(bad("signature must be of type binary document (0x00)"));
         }
         match s.hash_alg() {
-            Some(HashAlgorithm::Sha256 | HashAlgorithm::Sha384 | HashAlgorithm::Sha512) => {}
-            _ => return Err(bad("signature hash must be SHA-256, SHA-384 or SHA-512")),
+            Some(HashAlgorithm::Sha384 | HashAlgorithm::Sha512) => {}
+            _ => return Err(bad("signature hash must be SHA-384 or SHA-512")),
         }
         let created = s
             .created()
@@ -122,7 +124,8 @@ impl ManifestSigner {
             return Ok(());
         }
         for sub in &self.key.public_subkeys {
-            let signing_capable = sub.signatures.iter().any(|b| b.key_flags().sign());
+            let signing_capable = sub.signatures.iter().any(|b| b.key_flags().sign())
+                && crate::signer::check_key_floor(&sub.key).is_ok();
             if signing_capable && sig.verify(&sub.key, data).is_ok() {
                 return Ok(());
             }
@@ -651,15 +654,17 @@ impl ManifestDraft {
 }
 
 /// A software OpenPGP signing key: the fixture generator's throwaway signer, and `relayctl`'s
-/// signer when no OpenPGP card is used. Signatures are detached, binary-document type, SHA-256.
+/// signer when no OpenPGP card is used. Signatures are detached, binary-document type, SHA-512.
 pub struct PgpSecretKey(SignedSecretKey);
 
 impl PgpSecretKey {
-    /// Generate an Ed25519 (v4, gpg-compatible) key that can certify and sign.
+    /// Generate an ECDSA P-384 (v4, gpg-compatible) key that can certify and sign: above the
+    /// signer floor (wire-format §9.1).
     pub fn generate(user_id: &str) -> Result<Self> {
         use pgp::composed::{EncryptionCaps, KeyType, SecretKeyParamsBuilder};
+        use pgp::crypto::ecc_curve::ECCCurve;
         let params = SecretKeyParamsBuilder::default()
-            .key_type(KeyType::Ed25519Legacy)
+            .key_type(KeyType::ECDSA(ECCCurve::P384))
             .can_certify(true)
             .can_sign(true)
             .can_encrypt(EncryptionCaps::None)
@@ -672,9 +677,12 @@ impl PgpSecretKey {
         Ok(PgpSecretKey(key))
     }
 
-    /// Load an armored or binary transferable secret key (unprotected).
+    /// Load an armored or binary transferable secret key (unprotected). Refused below the
+    /// signer floor, since nothing it signed would verify.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let (key, _) = SignedSecretKey::from_reader_single(Cursor::new(bytes))
+            .map_err(|e| Error::Crypto(format!("OpenPGP secret key: {e}")))?;
+        crate::signer::check_key_floor(&key.primary_key)
             .map_err(|e| Error::Crypto(format!("OpenPGP secret key: {e}")))?;
         Ok(PgpSecretKey(key))
     }
@@ -732,7 +740,7 @@ impl PgpSecretKey {
             rand_core_06::OsRng,
             &self.0.primary_key,
             &pgp::types::Password::empty(),
-            HashAlgorithm::Sha256,
+            HashAlgorithm::Sha512,
             data,
         )
         .map_err(|e| Error::Crypto(format!("OpenPGP signing: {e}")))?;
@@ -745,7 +753,7 @@ impl PgpSecretKey {
             rand_core_06::OsRng,
             &self.0.primary_key,
             &pgp::types::Password::empty(),
-            HashAlgorithm::Sha256,
+            HashAlgorithm::Sha512,
             data,
         )
         .map_err(|e| Error::Crypto(format!("OpenPGP signing: {e}")))?;

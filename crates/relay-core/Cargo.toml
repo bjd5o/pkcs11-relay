@@ -13,6 +13,7 @@ test-util = []
 [dependencies]
 ciborium.workspace = true
 p256.workspace = true
+ml-dsa.workspace = true
 ed25519-dalek.workspace = true
 hpke.workspace = true
 sha2.workspace = true

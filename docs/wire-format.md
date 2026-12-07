@@ -409,7 +409,8 @@ The signature is checked **before** any JSON parsing. Rules for it:
 
 - exactly one signature packet, of signature type `0x00` (binary document). `gpg --detach-sign` produces this. Type `0x01` (canonical text) is rejected, because it signs line-ending-normalised text rather than the exact bytes;
 - made by the configured signer's primary key, or by a subkey that has the signing flag and a valid binding signature from that primary;
-- hash algorithm SHA-256, SHA-384 or SHA-512 (SHA-1 and MD5 are rejected);
+- the signer's primary key, which certifies every subkey, and the key that made the signature are each RSA of at least 3072 bits, ECDSA P-384 or P-521, or Ed448. Curves of 256 bits or fewer (Ed25519, P-256, secp256k1, brainpoolP256r1) and DSA are rejected. A primary key below this floor is refused when the signer is configured; a signing subkey below it never counts;
+- hash algorithm SHA-384 or SHA-512 (SHA-256, SHA-1 and MD5 are rejected);
 - signature creation time not later than `now + skew`;
 - no revocation check, as the spec says. **[proposal]** The signer key's own expiry is also ignored, for the same reason: headless clients cannot learn about a new key anyway, and `valid_until` already bounds staleness.
 
@@ -566,7 +567,7 @@ The parameters appear in exactly this order, each once (`ca` may be left out), w
 ### 11.2 Signature (`verify_setup_link(link, signer, now, skew)`)
 
 - **Signed bytes:** the link's characters before `&sig=`, as UTF-8. They must start with `poh://setup?v=1&`, which works as the context string: no manifest (JSON) can be mistaken for them, nor they for a manifest.
-- **Signature rules:** those of §9.1: exactly one signature packet, type `0x00`, SHA-256 or stronger, by the signer's primary key or a signing subkey with a valid binding, creation time not after `now + skew`.
+- **Signature rules:** those of §9.1: exactly one signature packet, type `0x00`, SHA-384 or SHA-512, by the signer's primary key or a signing subkey with a valid binding, both above the key floor, creation time not after `now + skew`.
 - **Signer:** `fingerprint(signer) == signer` param.
 - **Time:** `iat − skew <= now <= exp + skew`, else `SetupLinkExpired`.
 - **Link id:** SHA-256 of the signed bytes, hex. It never covers `sig`: some signature schemes allow a second valid signature over the same bytes without the private key, and that must not make a used link new again.
@@ -579,6 +580,7 @@ For a device id it does not hold, in order: §11.1 form (`SetupLinkInvalid`); `s
 
 Over every copy of the signer key seen (the relay's file, keys.openpgp.org):
 
+- **Refused** (an error, so not usable) if the primary key is below the §9.1 key floor. A signing subkey below the floor is ignored, as if it could not sign.
 - **Revoked** if any copy has a key-revocation signature on the primary key that verifies under it, or if the primary key cannot sign and every signing subkey's binding is revoked by a verifying revocation.
 - **Expired** if, taking the newest verifying self-signature across all copies, the primary key's expiry is not after `now`, or if the primary key cannot sign and every signing subkey's newest binding has expired.
 - Otherwise **usable**.
@@ -644,4 +646,4 @@ Each departure was approved by Brian on 2026-11-15 and is recorded in `docs/deci
 4. **Check 5 runs after opening the result** (§6.2): checks 1–4, then open, then check 5.
 5. **The pairing code is a four-word diceware phrase** (§10.1), at least 50 bits, instead of the defaults table's 40-bit base32 code.
 
-Smaller choices made here, which are recorded in `docs/decisions.md`: RSA exponent 65537 only; uncompressed P-256 points only; OAEP SHA-256/MGF1-SHA256 only; `input` capped at 32 KiB, with `CKR_DATA_LEN_RANGE` beyond that; exactly one OpenPGP signature packet of type `0x00`; SHA-256 or stronger in OpenPGP; signer-key expiry ignored; `responded_at` informational only; the attestation embedded as a byte string; manifest timestamps as integers; strict decoding (unknown fields rejected) everywhere.
+Smaller choices made here, which are recorded in `docs/decisions.md`: RSA exponent 65537 only; uncompressed P-256 points only; OAEP SHA-256/MGF1-SHA256 only; `input` capped at 32 KiB, with `CKR_DATA_LEN_RANGE` beyond that; exactly one OpenPGP signature packet of type `0x00`; SHA-384 or SHA-512 in OpenPGP, with a signer key floor of RSA-3072, ECDSA P-384 or Ed448; signer-key expiry ignored; `responded_at` informational only; the attestation embedded as a byte string; manifest timestamps as integers; strict decoding (unknown fields rejected) everywhere.

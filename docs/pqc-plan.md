@@ -44,8 +44,8 @@ Symmetric parts stay: AES-256-GCM, HKDF-SHA256 and SHA-256 fingerprints.
 
 ## Dual signatures
 
-- **Key:** a pair of SPKIs, P-256 then ML-DSA-87, encoded as a canonical CBOR array `[p256_spki, mldsa87_spki]`. Its fingerprint is SHA-256 over that encoding, so it can't collide with a single-SPKI fingerprint. Algorithm name `p256+mldsa87`.
-- **Signature:** a CBOR array `[p256_sig, mldsa87_sig]`: 64-byte `r ‖ s` per §1.4 today, then the 4 627-byte ML-DSA-87 signature (pure, empty FIPS 204 context, hedged). Both are over the same `signed_bytes`, which already start with the message's context string.
+- **Key:** the P-256 SPKI (91 bytes) followed by the ML-DSA-87 SPKI (2 614 bytes, absent parameters), 2 705 bytes in all. Both parts have fixed lengths and each must be in its canonical DER. Its fingerprint is SHA-256 over that encoding, so it can't collide with a single-SPKI fingerprint. Algorithm name `p256+mldsa87`. (The first draft said a CBOR array; the CBOR subset has arrays only of text strings, so step 1 uses plain concatenation. See decisions, 2026-12-06.)
+- **Signature:** the 64-byte `r ‖ s` per §1.4 followed by the 4 627-byte ML-DSA-87 signature (pure, empty FIPS 204 context, hedged), 4 691 bytes in all. Both are over the same `signed_bytes`, which already start with the message's context string.
 - **Verification:** both halves must verify, each with its standard algorithm. No combiner and no new construction, only the two existing checks. A verifier never accepts one half alone for a dual key. The key type is fixed by role (devices and clients must be dual), or by the manifest (attest), so a stripped signature has nowhere to go.
 - **Signing:** platform code signs the same bytes twice. In the apps one `LAContext` covers both Enclave keys, so one Face ID per approval (prototype 0(a) confirms). `sign_checked` verifies both halves before anything uses them.
 
@@ -64,7 +64,7 @@ Symmetric parts stay: AES-256-GCM, HKDF-SHA256 and SHA-256 fingerprints.
 | ML-DSA-87 | `ml-dsa` =0.1.2, `default-features = false`, features `alloc`, `pkcs8`, `zeroize` | Same `pkcs8` 0.11 / `signature` 3.0 generation as `p256`/`p384` 0.14 |
 | P-256 half | `p256` =0.14.0 (pinned) | Unchanged |
 | HPKE hybrid | `hpke` =0.15.1, add `mlkem` (keep `nistp`) | `MlKem1024P384`, `0x0051` from draft-ietf-hpke-pq, tested in the crate |
-| OpenPGP PQC | `pgp` =0.21.1, add `pqc` | Verifies `MlDsa87Ed448` (algorithm 31) |
+| OpenPGP PQC | `pgp` =0.21.1, add `pqc` | Verifies `MlDsa87Ed448` (algorithm 31). **Blocked:** `pgp` 0.21.1's `pqc` needs `ml-kem` 0.2 on `kem` 0.3.0-pre, which can't build next to `hpke`'s `ml-kem` 0.3 on `kem` 0.3.0. Waits for an rPGP release on `ml-kem` 0.3 |
 | TLS | `rustls` =0.23.46 with `aws-lc-rs` instead of `ring` (relay, provider, app, test approver) | No release implements SecP384r1MLKEM1024 yet (Q2) |
 | Enclave from the provider | CryptoKit, through a Swift shim | No new Rust crate |
 
@@ -104,7 +104,7 @@ Symmetric parts stay: AES-256-GCM, HKDF-SHA256 and SHA-256 fingerprints.
 - **§8 TLS:**
   - Relay, provider and app offer and accept only SecP384r1MLKEM1024.
   - The relay's outbound calls (APNs, ntfy, keys.openpgp.org) keep `aws-lc-rs` defaults, which prefer X25519MLKEM768.
-- **§8 headers:** `X-Relay-Key` is the dual key's fingerprint, and `X-Relay-Signature` is base64 of the dual signature's CBOR.
+- **§8 headers:** `X-Relay-Key` is the dual key's fingerprint, and `X-Relay-Signature` is base64 of the 4 691-byte dual signature.
 - **§9 Manifest:** v6 RFC 9980 signers allowed.
 
 ## Sizes

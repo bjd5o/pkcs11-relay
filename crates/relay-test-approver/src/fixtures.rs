@@ -304,7 +304,7 @@ pub fn generate(
     w(&out.join("pin"), PIN)?;
     tls_material(out)?;
 
-    let client = SoftwareKey::generate_ed25519();
+    let client = SoftwareKey::generate_dual();
     w(
         &out.join("client.pem"),
         client.to_pkcs8_pem().map_err(|e| e.to_string())?.as_bytes(),

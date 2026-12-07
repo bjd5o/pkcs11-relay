@@ -259,7 +259,7 @@ mod tests {
             window: (u64, u64),
             keys: &[&PublicKey],
         ) -> DeviceRecord {
-            let dk = SoftwareKey::generate_p256().public_key();
+            let dk = SoftwareKey::generate_dual().public_key();
             let st = UnsignedAttestation::new(
                 "phone",
                 dk.clone(),
@@ -327,7 +327,7 @@ mod tests {
         let current = (t - 10, t + 3600);
         let sign_fp = fx.sign.fingerprint().to_string();
         let attest_fp = fx.attest.public_key().fingerprint().to_string();
-        let stranger = SoftwareKey::generate_p256().public_key();
+        let stranger = SoftwareKey::generate_dual().public_key();
 
         let good = fx.device(
             &fx.attest,
@@ -344,7 +344,7 @@ mod tests {
             "not in the manifest"
         );
 
-        let rogue = fx.device(&SoftwareKey::generate_p256(), current, &[&fx.sign]);
+        let rogue = fx.device(&SoftwareKey::generate_dual(), current, &[&fx.sign]);
         assert!(
             !view.counts(&rogue, &sign_fp),
             "attested by a key the manifest does not list"

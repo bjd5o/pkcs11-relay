@@ -50,6 +50,52 @@ fn bad(m: impl Into<String>) -> Error {
     Error::ManifestSignatureInvalid(m.into())
 }
 
+/// Smallest RSA modulus a manifest signer key may have, in bits.
+pub const MIN_RSA_BITS: u16 = 3_072;
+
+/// What the floor allows, for error messages.
+const FLOOR: &str = "RSA of at least 3072 bits, ECDSA P-384 or P-521, or Ed448";
+
+/// The algorithm floor for manifest signer keys (wire-format §9.1, decisions 2026-12-06): RSA
+/// of at least [`MIN_RSA_BITS`], ECDSA P-384 or P-521, or Ed448. Curves of 256 bits or fewer
+/// (Ed25519 in either encoding, P-256, secp256k1, brainpoolP256r1), DSA and keys that can't sign
+/// are refused. It applies to the primary key, which certifies every subkey binding, and to each
+/// subkey that signs. ML-DSA-87+Ed448 (RFC 9980) joins the list once rPGP's `pqc` builds here.
+pub fn check_key_floor(key: &impl KeyDetails) -> std::result::Result<(), String> {
+    use pgp::types::{EcdsaPublicParams, PublicParams};
+    match key.public_params() {
+        PublicParams::RSA(p) => {
+            let bits = rsa_modulus_bits(p)?;
+            if bits >= MIN_RSA_BITS {
+                Ok(())
+            } else {
+                Err(format!("RSA-{bits} is below the signer floor ({FLOOR})"))
+            }
+        }
+        PublicParams::ECDSA(EcdsaPublicParams::P384 { .. } | EcdsaPublicParams::P521 { .. }) => {
+            Ok(())
+        }
+        PublicParams::Ed448(_) => Ok(()),
+        PublicParams::ECDSA(_) => Err(format!(
+            "ECDSA on a curve under 384 bits is below the signer floor ({FLOOR})"
+        )),
+        _ => Err(format!(
+            "{:?} keys are below the signer floor ({FLOOR})",
+            key.algorithm()
+        )),
+    }
+}
+
+/// The modulus size from the key's OpenPGP encoding: an MPI starts with its bit count.
+fn rsa_modulus_bits(p: &pgp::types::RsaPublicParams) -> std::result::Result<u16, String> {
+    use pgp::ser::Serialize;
+    let enc = p.to_bytes().map_err(|e| format!("RSA key: {e}"))?;
+    match enc.as_slice() {
+        [hi, lo, ..] => Ok(u16::from_be_bytes([*hi, *lo])),
+        _ => Err("RSA key: empty modulus".into()),
+    }
+}
+
 /// Parse one copy of a public key, armored or binary, without requiring its bindings to verify
 /// (a revoked or expired key is exactly what this module must still read).
 pub fn parse_key(bytes: &[u8]) -> Result<SignedPublicKey> {
@@ -105,6 +151,9 @@ pub fn signer_status(copies: &[SignedPublicKey], now: u64) -> Result<SignerStatu
             fingerprint(other)
         )));
     }
+
+    // A primary key below the floor could certify any subkey, so nothing it holds is trusted.
+    check_key_floor(primary).map_err(|e| bad(format!("signer key: {e}")))?;
 
     // Revocation of the primary key, from any copy.
     let mut revoked: Option<&Signature> = None;
@@ -202,7 +251,8 @@ pub fn signer_status(copies: &[SignedPublicKey], now: u64) -> Result<SignerStatu
             }
         }
         let Some(b) = binding else { continue };
-        if !b.key_flags().sign() {
+        // A signing subkey below the floor can't sign a manifest that verifies.
+        if !b.key_flags().sign() || check_key_floor(key).is_err() {
             continue;
         }
         any_signing = true;

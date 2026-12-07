@@ -25,7 +25,7 @@ pub struct Config {
     /// Last verified manifest (`.asc` stored next to it), plus the relay key-list cache.
     pub manifest_cache: PathBuf,
     pub client_id: String,
-    /// Ed25519 or P-256 PKCS#8 PEM; generated on first run if missing.
+    /// A dual P-256 + ML-DSA-87 key as two PKCS#8 PEM blocks; generated on first run if missing.
     pub client_key: PathBuf,
     /// Context shown on the approval screen.
     #[serde(default)]

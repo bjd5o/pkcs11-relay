@@ -341,3 +341,22 @@ Context: plan Q2 and Q3. No rustls release implements SecP384r1MLKEM1024. Securi
 Decision (Brian), as recommended:
 - Until rustls ships the group, we implement SecP384r1MLKEM1024 as a rustls `SupportedKxGroup` over `aws-lc-rs`. aws-lc does every cryptographic operation and rustls runs the key schedule; our code only lays out shares and secrets per RFC 10024 (classical first) and checks lengths. This is integration, not custom cryptography under the project rule. It is tested against OpenSSL 3.5 and offered upstream.
 - The keychain extension's client key becomes two CryptoKit Enclave keys, whose wrapped blobs sit in generic-password items in the shared access group (`AfterFirstUnlockThisDeviceOnly`, no biometric). This is built in the extension's own work. Prototype P10 (the key used from the extension while locked) reruns now for the new form.
+
+## 2026-12-06: Dual key and signature encoding; RFC 9980 deferred
+
+Context: step 1 of `docs/pqc-plan.md`. The plan encoded dual keys and signatures as CBOR arrays, but the project's deterministic CBOR subset allows arrays only of text strings. rPGP's `pqc` feature turned out not to build alongside `hpke`'s `mlkem`.
+Decision (taken in step 1; Brian confirmed the concatenation encoding):
+- A dual key is the P-256 SPKI (91 bytes) followed by the ML-DSA-87 SPKI (2 614 bytes); a dual signature is the 64-byte `r ‖ s` followed by the 4 627-byte ML-DSA-87 signature. Both parts have fixed lengths, so the split is unambiguous, and each SPKI must be canonical. This keeps the CBOR parser unchanged, which is the smaller change to security-relevant code. Fields that held a 64-byte signature now take 64 or 4 691 bytes; the signer's key decides which is valid.
+- The platform `DeviceKey` (relay-ffi) hands over the P-256 point and the raw ML-DSA-87 public key, and `sign` returns both signatures back to back from one authentication.
+- RFC 9980 verification is deferred: `pgp` 0.21.1 with `pqc` depends on `ml-kem` 0.2.1 and `kem` 0.3.0-pre, which conflict with `hpke` 0.15.1's `ml-kem` 0.3. The `pqc` feature stays off until rPGP moves to `ml-kem` 0.3. v4 manifest signers work as before.
+- Attest keys stay P-256 only until softcard ML-DSA slots (step 2) and card support (step 5).
+
+## 2026-12-06: A key floor for the manifest signer; SHA-384 or SHA-512 only
+
+Context: while RFC 9980 waits on rPGP, the manifest signer stays classical OpenPGP. Its verifier checked the hash but accepted any key algorithm rPGP could verify.
+Decision (Brian):
+- The signer's primary key and any subkey that signs must be RSA of at least 3072 bits, ECDSA P-384 or P-521, or Ed448. Curves of 256 bits or fewer (Ed25519, P-256, secp256k1, brainpoolP256r1) and DSA are refused. ML-DSA-87+Ed448 joins the list when rPGP's `pqc` builds here; ML-DSA-65+Ed25519 stays out under the same curve rule.
+- A primary key below the floor is refused when the signer is configured (`ManifestSigner::from_bytes`, `PgpSecretKey::from_bytes`) and by `signer_status`, because it could certify any subkey. A signing subkey below the floor never counts.
+- Manifest and setup-link signatures must use SHA-384 or SHA-512; SHA-256 is now rejected. `relayctl` asks gpg for SHA-512, and the software signer makes ECDSA P-384 keys and signs with SHA-512.
+- Brainpool P-384/P-512 ECDSA would pass the curve rule, but rPGP 0.21.1 can't verify it, so it is left out.
+- Breaking: an existing Ed25519, P-256 or RSA-2048 signer key must be replaced, which means reconfiguring every client and app (spec: rotating the PGP key).

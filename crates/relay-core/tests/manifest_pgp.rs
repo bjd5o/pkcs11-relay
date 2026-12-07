@@ -15,7 +15,7 @@ fn fixture(name: &str) -> Vec<u8> {
 }
 
 fn signer() -> ManifestSigner {
-    ManifestSigner::from_bytes(&pgp("signer-ed25519.asc")).unwrap()
+    ManifestSigner::from_bytes(&pgp("signer-p384.asc")).unwrap()
 }
 
 fn verify(sig: &str, cached: Option<&Manifest>, now: u64) -> relay_core::Result<Manifest> {
@@ -133,9 +133,67 @@ fn manifest_signature_invalid_sha1() {
     )
     .unwrap_err();
     assert!(
-        matches!(e, Error::ManifestSignatureInvalid(ref m) if m.contains("SHA-256")),
+        matches!(e, Error::ManifestSignatureInvalid(ref m) if m.contains("SHA-384")),
         "{e}"
     );
+}
+
+#[test]
+fn manifest_signature_invalid_sha256() {
+    let s = ManifestSigner::from_bytes(&pgp("signer-rsa-subkey.asc")).unwrap();
+    let e = verify_manifest(
+        &fixture("manifest.json"),
+        &pgp("manifest.json.sha256.asc"),
+        &s,
+        &relay_core::HardwarePolicy::yubico(),
+        None,
+        NOW,
+        SKEW,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(e, Error::ManifestSignatureInvalid(ref m) if m.contains("SHA-384 or SHA-512")),
+        "{e}"
+    );
+    assert_zero_slots(&e);
+}
+
+#[test]
+fn signer_keys_below_the_floor_are_refused() {
+    for name in [
+        "signer-weak-ed25519.asc",
+        "signer-weak-p256.asc",
+        "signer-weak-rsa2048.asc",
+    ] {
+        let e = ManifestSigner::from_bytes(&pgp(name)).unwrap_err();
+        assert!(
+            matches!(e, Error::ManifestSignatureInvalid(ref m) if m.contains("signer floor")),
+            "{name}: {e}"
+        );
+    }
+    // RSA-3072 (the subkey signer's primary) and P-384 are at or above the floor.
+    ManifestSigner::from_bytes(&pgp("signer-rsa-subkey.asc")).unwrap();
+}
+
+#[test]
+fn a_signing_subkey_below_the_floor_does_not_count() {
+    // The primary is P-384, so the key loads; its only signing subkey is Ed25519.
+    let s = ManifestSigner::from_bytes(&pgp("signer-weak-weaksub.asc")).unwrap();
+    let e = verify_manifest(
+        &fixture("manifest.json"),
+        &pgp("manifest.json.weaksub.asc"),
+        &s,
+        &relay_core::HardwarePolicy::yubico(),
+        None,
+        NOW,
+        SKEW,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(e, Error::ManifestSignatureInvalid(ref m) if m.contains("does not verify")),
+        "{e}"
+    );
+    assert_zero_slots(&e);
 }
 
 #[test]

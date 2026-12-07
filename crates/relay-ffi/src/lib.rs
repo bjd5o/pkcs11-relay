@@ -2,7 +2,8 @@
 //!
 //! The app implements two traits and calls one object:
 //!
-//! - [`DeviceKey`]: a P-256 key that signs bytes Rust hands it. The app supplies three, all in
+//! - [`DeviceKey`]: a dual P-256 + ML-DSA-87 key (two Secure Enclave keys) that signs bytes Rust
+//!   hands it. The app supplies three, all in
 //!   the Secure Enclave: the device key (biometric per signature; signs responses, denials and
 //!   the key bindings), the relay-auth key (no biometric; signs routine relay calls) and the
 //!   admin-auth key (biometric; signs the Clients and Approvers calls, wire-format §8.5).
@@ -23,10 +24,11 @@ use relay_approver::{
     ApproverError, Checked, ClientState, Engine, EngineConfig, PairingView, PendingRequest,
     Rejection,
 };
+use relay_core::keys::Signature;
 use relay_core::piv::{self, PivError};
 use relay_core::signing::DeviceSigner;
 use relay_core::{
-    verify_manifest, Algorithm, Fingerprint, HardwarePolicy, Manifest, ManifestSigner, PublicKey,
+    verify_manifest, Fingerprint, HardwarePolicy, Manifest, ManifestSigner, PublicKey,
 };
 use zeroize::Zeroizing;
 
@@ -102,12 +104,16 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for PlatformError {
 
 // ---------- foreign traits ----------
 
-/// A P-256 key held by the platform. `sign` returns the raw 64-byte `r || s` ECDSA signature
-/// over SHA-256 of `message` (CryptoKit's `rawRepresentation`).
+/// A dual key held by the platform: a P-256 and an ML-DSA-87 key that both sign every message
+/// (wire-format §1.4). `sign` returns the raw 64-byte `r || s` ECDSA signature over SHA-256 of
+/// `message` (CryptoKit's `rawRepresentation`) followed by the 4 627-byte ML-DSA-87 signature
+/// over `message`, both made with the same authentication.
 #[uniffi::export(with_foreign)]
 pub trait DeviceKey: Send + Sync {
-    /// DER SubjectPublicKeyInfo.
-    fn public_key(&self) -> Vec<u8>;
+    /// The uncompressed P-256 point (CryptoKit's `x963Representation`).
+    fn p256_public_key(&self) -> Vec<u8>;
+    /// The raw ML-DSA-87 public key (CryptoKit's `rawRepresentation`).
+    fn mldsa87_public_key(&self) -> Vec<u8>;
     fn sign(&self, message: Vec<u8>) -> Result<Vec<u8>, PlatformError>;
 }
 
@@ -132,10 +138,9 @@ struct Signer {
 
 impl Signer {
     fn new(inner: Arc<dyn DeviceKey>) -> Result<Arc<Self>, RelayError> {
-        let public_key = PublicKey::from_spki(&inner.public_key()).map_err(invalid)?;
-        if public_key.algorithm() != Algorithm::P256 {
-            return Err(invalid("device keys are P-256"));
-        }
+        let public_key =
+            PublicKey::dual_from_parts(&inner.p256_public_key(), &inner.mldsa87_public_key())
+                .map_err(invalid)?;
         Ok(Arc::new(Signer { inner, public_key }))
     }
 }
@@ -144,11 +149,16 @@ impl DeviceSigner for Signer {
     fn public_key(&self) -> PublicKey {
         self.public_key.clone()
     }
-    fn sign_message(&self, msg: &[u8]) -> Result<[u8; 64], String> {
+    fn sign_message(&self, msg: &[u8]) -> Result<Signature, String> {
         let sig = self.inner.sign(msg.to_vec()).map_err(|e| e.to_string())?;
-        sig.as_slice()
-            .try_into()
-            .map_err(|_| format!("signature is {} bytes, not 64", sig.len()))
+        if sig.len() != relay_core::keys::DUAL_SIG_LEN {
+            return Err(format!(
+                "signature is {} bytes, not {}",
+                sig.len(),
+                relay_core::keys::DUAL_SIG_LEN
+            ));
+        }
+        Signature::from_bytes(sig).map_err(|e| e.to_string())
     }
 }
 

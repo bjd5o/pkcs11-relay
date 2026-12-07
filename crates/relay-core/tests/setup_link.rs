@@ -305,6 +305,18 @@ fn signing_subkeys() {
 }
 
 #[test]
+fn signer_status_applies_the_floor() {
+    // An Ed25519 primary is refused outright: it could certify any subkey.
+    let e = signer_status(&[key("weak-primary.asc")], T0 + DAY).unwrap_err();
+    assert!(e.to_string().contains("signer floor"), "{e}");
+    // A P-384 primary whose only signing subkey is Ed25519 can't sign a manifest.
+    assert_eq!(
+        signer_status(&[key("weak-subkey.asc")], T0 + DAY).unwrap(),
+        SignerStatus::CannotSign
+    );
+}
+
+#[test]
 fn copies_of_different_keys_are_refused() {
     let e = signer_status(&[key("usable.asc"), key("revoked.asc")], T0).unwrap_err();
     assert!(e.to_string().contains("copies of different keys"), "{e}");

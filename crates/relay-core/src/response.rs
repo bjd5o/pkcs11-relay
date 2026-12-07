@@ -6,7 +6,7 @@ use zeroize::Zeroizing;
 use crate::attestation::{self, AttestationStatement};
 use crate::cbor::{self, Fields, MapBuilder};
 use crate::error::{Error, Result};
-use crate::keys::Fingerprint;
+use crate::keys::{Fingerprint, Signature};
 use crate::manifest::{Manifest, ManifestKey};
 use crate::mechanism::Mechanism;
 use crate::request::SignedRequest;
@@ -199,10 +199,10 @@ impl UnsignedResponse {
         cbor::signed_bytes(CONTEXT, &self.signed_map().encode())
     }
 
-    pub fn with_signature(self, sig: [u8; 64]) -> SignedResponse {
+    pub fn with_signature(self, sig: Signature) -> SignedResponse {
         let bytes = self
             .signed_map()
-            .bytes("device_sig", &sig)
+            .bytes("device_sig", sig.as_bytes())
             .bytes("attestation", &self.attestation)
             .encode();
         SignedResponse {
@@ -227,7 +227,7 @@ impl UnsignedResponse {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedResponse {
     pub fields: UnsignedResponse,
-    pub device_sig: [u8; 64],
+    pub device_sig: Signature,
     bytes: Vec<u8>,
 }
 
@@ -245,7 +245,7 @@ impl SignedResponse {
             .transpose()?;
         let req_id = f.fixed::<16>("req_id")?;
         let status = Status::parse(&f.text("status")?)?;
-        let device_sig = f.fixed::<64>("device_sig")?;
+        let device_sig = Signature::from_bytes(f.bytes("device_sig")?)?;
         let attestation = f.bytes("attestation")?;
         let request_hash = f.fixed::<32>("request_hash")?;
         let responded_at = f.uint("responded_at")?;
@@ -336,7 +336,7 @@ pub fn verify_response(
     // 4. Signature, then binding to this request.
     st.fields
         .device_key
-        .verify_message(&r.to_be_signed(), &resp.device_sig)
+        .verify_message(&r.to_be_signed(), resp.device_sig.as_bytes())
         .map_err(|_| Error::ResponseSignatureInvalid)?;
     if r.req_id != request.fields.req_id {
         return Err(Error::ResponseNotBound("req_id differs".into()));
@@ -449,7 +449,7 @@ pub fn verify_for_relay(
         return Err(Error::ResponseSignerMismatch);
     }
     device_key
-        .verify_message(&r.to_be_signed(), &resp.device_sig)
+        .verify_message(&r.to_be_signed(), resp.device_sig.as_bytes())
         .map_err(|_| Error::ResponseSignatureInvalid)?;
     if r.req_id != request.fields.req_id || r.request_hash != request.hash() {
         return Err(Error::ResponseNotBound("not for this request".into()));

@@ -88,26 +88,21 @@ pub fn generate_fixture() {
     let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
     let encrypt = rsa::PrivateKey::new(&mut rng, 2048).unwrap();
     std::fs::write(d.join("encrypt.pem"), rsa_pem(&encrypt)).unwrap();
-    for name in [
-        "sign",
-        "auth",
-        "attest",
-        "rogue-attest",
-        "ecdh",
-        "device",
-        "rogue-device",
-    ] {
+    for name in ["sign", "auth", "attest", "rogue-attest", "ecdh"] {
         std::fs::write(
             d.join(format!("{name}.pem")),
             &*SoftwareKey::generate_p256().to_pkcs8_pem().unwrap(),
         )
         .unwrap();
     }
-    std::fs::write(
-        d.join("client.pem"),
-        &*SoftwareKey::generate_ed25519().to_pkcs8_pem().unwrap(),
-    )
-    .unwrap();
+    // Device and client identity keys are dual P-256 + ML-DSA-87.
+    for name in ["device", "rogue-device", "client"] {
+        std::fs::write(
+            d.join(format!("{name}.pem")),
+            &*SoftwareKey::generate_dual().to_pkcs8_pem().unwrap(),
+        )
+        .unwrap();
+    }
     let fx = load_keys();
     let keys = manifest_keys(&fx.0, &fx.1, &fx.2, &fx.3);
     std::fs::write(d.join("manifest.json"), draft(&keys, 1).to_json().unwrap()).unwrap();
@@ -319,7 +314,7 @@ impl Fx {
 
     pub fn sign_request(&self, msg: &[u8]) -> (SignedRequest, ReplyKey, Vec<u8>) {
         let (r, k) = self.request(Role::Sign, Op::Sign, Mechanism::EcdsaSha256, msg.to_vec());
-        (r, k, self.sign.sign(msg).to_vec())
+        (r, k, self.sign.sign(msg).into_bytes())
     }
 
     pub fn approve(

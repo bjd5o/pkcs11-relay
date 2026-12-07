@@ -973,6 +973,7 @@ async fn pending_client(
     }
     let spki = b64d(&b.public_key, "public_key")?;
     let key = PublicKey::from_spki(&spki)?;
+    relay_core::keys::require_dual(&key, "client")?;
     // Proof of possession: the call is signed by the key being registered.
     check_auth(&st, &parse_auth(&h)?, &m, &uri, &body, &key)?;
     let fp = key.fingerprint().to_string();
@@ -1230,13 +1231,8 @@ async fn register_device(
     relay_core::check_id(&b.device_id)?;
     let spki = b64d(&b.device_key, "device_key")?;
     let key = PublicKey::from_spki(&spki)?;
-    if key.algorithm() != relay_core::Algorithm::P256 {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "BadDeviceKey",
-            "device keys are P-256",
-        ));
-    }
+    relay_core::keys::require_dual(&key, "device")
+        .map_err(|e| err(StatusCode::BAD_REQUEST, "BadDeviceKey", e.to_string()))?;
     let auth_key = match (&b.auth_key, &b.auth_key_sig) {
         (Some(a), Some(s)) => {
             let auth = PublicKey::from_spki(&b64d(a, "auth_key")?)?;

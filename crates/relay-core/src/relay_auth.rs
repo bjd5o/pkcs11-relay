@@ -8,7 +8,7 @@ use base64::Engine as _;
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
-use crate::keys::{Fingerprint, PublicKey};
+use crate::keys::{Fingerprint, PublicKey, Signature};
 use crate::signing::{random_bytes, SoftwareKey};
 
 pub const CONTEXT: &str = "relay-pkcs11/relay-auth/v1";
@@ -35,7 +35,7 @@ pub struct AuthHeaders {
     pub key: Fingerprint,
     pub time: u64,
     pub nonce: [u8; 16],
-    pub signature: [u8; 64],
+    pub signature: Signature,
 }
 
 /// The bytes the device key signs to let `auth_key` authenticate this device's relay calls:
@@ -62,31 +62,28 @@ fn binding(context: &str, device_id: &str, key: &PublicKey) -> Vec<u8> {
 }
 
 /// Check that `device_key` vouched for `auth_key` as this device's relay-auth key. Both keys
-/// are P-256 (Secure Enclave and similar).
+/// are dual P-256 + ML-DSA-87 keys (Secure Enclave and similar).
 pub fn verify_auth_key_binding(
     device_key: &PublicKey,
     device_id: &str,
     auth_key: &PublicKey,
     sig: &[u8],
 ) -> Result<()> {
-    if auth_key.algorithm() != crate::keys::Algorithm::P256 {
-        return Err(Error::Crypto("relay-auth keys are P-256".into()));
-    }
+    crate::keys::require_dual(auth_key, "relay-auth").map_err(|e| Error::Crypto(e.to_string()))?;
     device_key
         .verify_message(&auth_key_binding(device_id, auth_key), sig)
         .map_err(|_| Error::Crypto("auth key binding signature does not verify".into()))
 }
 
-/// Check that `device_key` vouched for `admin_key` as this device's admin-auth key. P-256.
+/// Check that `device_key` vouched for `admin_key` as this device's admin-auth key. Dual
+/// P-256 + ML-DSA-87.
 pub fn verify_admin_key_binding(
     device_key: &PublicKey,
     device_id: &str,
     admin_key: &PublicKey,
     sig: &[u8],
 ) -> Result<()> {
-    if admin_key.algorithm() != crate::keys::Algorithm::P256 {
-        return Err(Error::Crypto("admin-auth keys are P-256".into()));
-    }
+    crate::keys::require_dual(admin_key, "admin-auth").map_err(|e| Error::Crypto(e.to_string()))?;
     device_key
         .verify_message(&admin_key_binding(device_id, admin_key), sig)
         .map_err(|_| Error::Crypto("admin key binding signature does not verify".into()))
@@ -163,7 +160,7 @@ impl AuthHeaders {
             (HEADER_KEY, self.key.as_str().to_string()),
             (HEADER_TIME, self.time.to_string()),
             (HEADER_NONCE, b64().encode(self.nonce)),
-            (HEADER_SIGNATURE, b64().encode(self.signature)),
+            (HEADER_SIGNATURE, b64().encode(self.signature.as_bytes())),
         ]
     }
 
@@ -193,10 +190,10 @@ impl AuthHeaders {
             .ok()
             .and_then(|v| v.try_into().ok())
             .ok_or_else(|| bad("bad nonce"))?;
-        let signature: [u8; 64] = b64()
+        let signature = b64()
             .decode(signature)
             .ok()
-            .and_then(|v| v.try_into().ok())
+            .and_then(|v| Signature::from_bytes(v).ok())
             .ok_or_else(|| bad("bad signature encoding"))?;
         Ok(AuthHeaders {
             key,
@@ -256,7 +253,7 @@ pub fn verify_relay_auth(
     }
     key.verify_message(
         &to_be_signed(method, path_and_query, h.time, &h.nonce, body),
-        &h.signature,
+        h.signature.as_bytes(),
     )
     .map_err(|_| Error::RelayAuth("bad signature".into()))?;
     nonces.insert(&h.key, h.nonce, now)
@@ -290,7 +287,7 @@ mod tests {
 
     #[test]
     fn sign_parse_verify_and_replay() {
-        let k = SoftwareKey::generate_ed25519();
+        let k = SoftwareKey::generate_dual();
         let h = AuthHeaders::sign(&k, "POST", "/v1/requests", b"body", 1000);
         let [(_, a), (_, b), (_, c), (_, d)] = h.to_headers();
         let p = AuthHeaders::parse(Some(&a), Some(&b), Some(&c), Some(&d)).unwrap();
@@ -348,36 +345,70 @@ mod binding_tests {
 
     #[test]
     fn auth_key_binding_round_trip() {
-        let device = SoftwareKey::generate_p256();
-        let auth = SoftwareKey::generate_p256().public_key();
+        let device = SoftwareKey::generate_dual();
+        let auth = SoftwareKey::generate_dual().public_key();
         let sig = device.sign(&auth_key_binding("phone", &auth));
-        verify_auth_key_binding(&device.public_key(), "phone", &auth, &sig).unwrap();
+        verify_auth_key_binding(&device.public_key(), "phone", &auth, sig.as_bytes()).unwrap();
         // Bound to the device id and the auth key.
-        assert!(verify_auth_key_binding(&device.public_key(), "other", &auth, &sig).is_err());
-        let other = SoftwareKey::generate_p256().public_key();
-        assert!(verify_auth_key_binding(&device.public_key(), "phone", &other, &sig).is_err());
+        assert!(
+            verify_auth_key_binding(&device.public_key(), "other", &auth, sig.as_bytes()).is_err()
+        );
+        let other = SoftwareKey::generate_dual().public_key();
+        assert!(
+            verify_auth_key_binding(&device.public_key(), "phone", &other, sig.as_bytes()).is_err()
+        );
         // Signed by the device key, not by the auth key itself.
-        assert!(verify_auth_key_binding(&auth, "phone", &auth, &sig).is_err());
-        let ed = SoftwareKey::generate_ed25519().public_key();
-        let sig = device.sign(&auth_key_binding("phone", &ed));
-        assert!(verify_auth_key_binding(&device.public_key(), "phone", &ed, &sig).is_err());
+        assert!(verify_auth_key_binding(&auth, "phone", &auth, sig.as_bytes()).is_err());
+        // Only dual keys can be relay-auth keys.
+        for single in [
+            SoftwareKey::generate_ed25519().public_key(),
+            SoftwareKey::generate_p256().public_key(),
+        ] {
+            let sig = device.sign(&auth_key_binding("phone", &single));
+            assert!(verify_auth_key_binding(
+                &device.public_key(),
+                "phone",
+                &single,
+                sig.as_bytes()
+            )
+            .is_err());
+        }
     }
 
     #[test]
     fn admin_key_binding_round_trip_and_separate_context() {
-        let device = SoftwareKey::generate_p256();
-        let admin = SoftwareKey::generate_p256().public_key();
+        let device = SoftwareKey::generate_dual();
+        let admin = SoftwareKey::generate_dual().public_key();
         let sig = device.sign(&admin_key_binding("phone", &admin));
-        verify_admin_key_binding(&device.public_key(), "phone", &admin, &sig).unwrap();
-        assert!(verify_admin_key_binding(&device.public_key(), "other", &admin, &sig).is_err());
-        // A relay-auth binding can't stand in for an admin binding, or the other way round.
-        assert!(verify_auth_key_binding(&device.public_key(), "phone", &admin, &sig).is_err());
-        let auth_sig = device.sign(&auth_key_binding("phone", &admin));
+        verify_admin_key_binding(&device.public_key(), "phone", &admin, sig.as_bytes()).unwrap();
         assert!(
-            verify_admin_key_binding(&device.public_key(), "phone", &admin, &auth_sig).is_err()
+            verify_admin_key_binding(&device.public_key(), "other", &admin, sig.as_bytes())
+                .is_err()
         );
-        let ed = SoftwareKey::generate_ed25519().public_key();
-        let sig = device.sign(&admin_key_binding("phone", &ed));
-        assert!(verify_admin_key_binding(&device.public_key(), "phone", &ed, &sig).is_err());
+        // A relay-auth binding can't stand in for an admin binding, or the other way round.
+        assert!(
+            verify_auth_key_binding(&device.public_key(), "phone", &admin, sig.as_bytes()).is_err()
+        );
+        let auth_sig = device.sign(&auth_key_binding("phone", &admin));
+        assert!(verify_admin_key_binding(
+            &device.public_key(),
+            "phone",
+            &admin,
+            auth_sig.as_bytes()
+        )
+        .is_err());
+        for single in [
+            SoftwareKey::generate_ed25519().public_key(),
+            SoftwareKey::generate_p256().public_key(),
+        ] {
+            let sig = device.sign(&admin_key_binding("phone", &single));
+            assert!(verify_admin_key_binding(
+                &device.public_key(),
+                "phone",
+                &single,
+                sig.as_bytes()
+            )
+            .is_err());
+        }
     }
 }

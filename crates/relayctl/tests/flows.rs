@@ -228,7 +228,7 @@ fn manifest_round_trip_and_attestation() {
     .is_err());
 
     // Attest a device key with the card's attest key; the approver-side check accepts it.
-    let device = SoftCard::new(b"000000").generate(slot(0x82), Algorithm::P256);
+    let device = relay_core::signing::SoftwareKey::generate_dual().public_key();
     let now = util::now();
     let before = yk.sessions;
     let st = card::attest(
@@ -255,7 +255,7 @@ fn manifest_round_trip_and_attestation() {
 fn attest_stops_after_one_wrong_pin() {
     let mut yk = SoftCard::new(b"123456");
     yk.generate(slot(0x95), Algorithm::P256);
-    let device = SoftCard::new(b"0").generate(slot(0x82), Algorithm::P256);
+    let device = relay_core::signing::SoftwareKey::generate_dual().public_key();
     let before = yk.pin_retries();
     let e = card::attest(&mut yk, slot(0x95), b"654321", "d", device, 0, 10).unwrap_err();
     assert!(e.contains("stopping without retrying"), "{e}");
@@ -294,7 +294,7 @@ fn gpg_signing() {
     gpg(&[
         "--quick-generate-key",
         "relayctl gpg test <gpg@test.invalid>",
-        "ed25519",
+        "nistp384",
         "sign",
         "1d",
     ]);

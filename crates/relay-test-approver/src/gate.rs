@@ -340,7 +340,7 @@ pub async fn run(cfg: Config) -> Result<(), String> {
         format!("{r:?}"),
     );
 
-    let intruder = g.relay.with_key(Arc::new(SoftwareKey::generate_ed25519()));
+    let intruder = g.relay.with_key(Arc::new(SoftwareKey::generate_dual()));
     let (req, _) = g
         .build(
             "sign-ec",

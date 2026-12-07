@@ -15,6 +15,7 @@ mod common;
 
 use common::*;
 use relay_core::error::ckr;
+use relay_core::keys::Signature;
 use relay_core::request::{RequestContext, UnsignedRequest};
 use relay_core::response::{Reason, UnsignedResponse};
 use relay_core::seal::ReplyKey;
@@ -229,9 +230,12 @@ fn row_attestation_not_signed_by_manifest_attest_key() {
 fn row_attestation_invalid_signature() {
     let fx = load();
     let good = fx.attestation();
-    let mut sig = good.sig;
+    let mut sig = good.sig.clone().into_bytes();
     sig[0] ^= 0x40;
-    let bad = good.fields.clone().with_signature(sig);
+    let bad = good
+        .fields
+        .clone()
+        .with_signature(Signature::from_bytes(sig).unwrap());
     let (req, reply, s) = fx.sign_request(b"msg");
     let resp = fx.approve(&req, &s, &bad, &fx.device);
     assert_attestation_row(
@@ -333,7 +337,7 @@ fn row_signature_result_fails_check_5() {
     let (req, reply, _) = fx.sign_request(b"msg");
     // Validly attested and bound, but the "signature" is from a different key.
     let forged = fx.auth.sign(b"msg");
-    let resp = fx.approve(&req, &forged, &fx.attestation(), &fx.device);
+    let resp = fx.approve(&req, forged.as_bytes(), &fx.attestation(), &fx.device);
     assert_tampering(
         verify_response(&resp, req.bytes(), &fx.manifest, NOW, SKEW, reply),
         "ResultSignatureInvalid",
