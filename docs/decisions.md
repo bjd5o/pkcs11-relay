@@ -314,3 +314,30 @@ Decision (Brian): approved as drafted. Details settled in the draft:
 - An RSA `sign` key with `accepts_digest` takes only a SHA-256, SHA-384 or SHA-512 DigestInfo.
 - A local audit post is accepted up to 7 days after its request expired. It isn't accepted for a client with no grant for the key, so those denials aren't logged at the relay.
 - Verifiers from before the new manifest fields reject a manifest that uses them, so everything is updated first.
+
+## 2026-12-06: End-to-end post-quantum cryptography
+
+Context: Brian asked to move the Secure Enclave keys to post-quantum algorithms, then to cover the whole chain. ML-KEM can't sign, so the Enclave keys use ML-DSA. The plan is `docs/pqc-plan.md`.
+Decision (Brian):
+- Result sealing uses the HPKE MLKEM1024-P384 hybrid (`0x0051`), not pure ML-KEM-1024.
+- TLS between clients, apps and the relay uses SecP384r1MLKEM1024 (RFC 10024), with rustls on `aws-lc-rs` instead of `ring`. This reverses the earlier choice of `ring` for static musl builds.
+- Current PIV and OpenPGP card algorithms stay supported. Post-quantum hybrids (ML-DSA-87+Ed448 for OpenPGP; an ML-DSA-87 co-signature for PIV) are implemented and preferred when a card supports them. No signing key material outside a card: no software or second manifest signer.
+- Cut over: keys and messages made by the apps and provider are post-quantum only. Existing devices re-enroll and clients re-pair, as for client grants (2026-11-19).
+- Approved: the `ml-dsa` =0.1.2 dependency, the `hpke/mlkem` and `pgp/pqc` features, `aws-lc-rs`, the spec and wire-format changes in the plan, and an iOS/macOS 26 deployment target.
+Open: which hybrid signatures the client and Secure Enclave keys use, our own SecP384r1MLKEM1024 group (rustls has none yet), and the keychain extension key's storage (plan Q1–Q3).
+
+## 2026-12-06: Dual signatures with a P-256 half; Enclave client key
+
+Context: plan Q1 asked which hybrid signature the client and Secure Enclave keys use. The Enclave's only curve is P-256, and no composite ML-DSA standard pairs ML-DSA-87 with P-256. The provider's client key was a file on every platform.
+Decision (Brian):
+- Every non-OpenPGP signing key is a dual key: ECDSA P-256 plus ML-DSA-87. Both sign the same bytes, both must verify, and no combiner is built. This covers device, relay-auth, admin-auth and client keys, and the PIV attest key once a card supports ML-DSA.
+- The classical half is P-256 everywhere (Enclave, card, TPM or file), for simplicity. Its fallback strength is about 128-bit, so the spec and wire format carry a warning to move to a stronger curve as soon as the Secure Enclave supports one.
+- The provider keeps its client key in the Secure Enclave whenever one that supports ML-DSA-87 is available, and in a file otherwise. Not configurable. Once an Enclave key exists, the provider never replaces it silently. It reaches CryptoKit through a small Swift shim (Security.framework has no ML-DSA key type).
+- If the provider's Swift shim can't use the Enclave from inside other processes (prototype 0(d)), the design is revisited. Macs don't fall back to the file key automatically.
+
+## 2026-12-06: Our own SecP384r1MLKEM1024 group; keychain extension key storage
+
+Context: plan Q2 and Q3. No rustls release implements SecP384r1MLKEM1024. Security.framework has no ML-DSA key type, so the keychain extension's `SecKey` client key can't become a dual key.
+Decision (Brian), as recommended:
+- Until rustls ships the group, we implement SecP384r1MLKEM1024 as a rustls `SupportedKxGroup` over `aws-lc-rs`. aws-lc does every cryptographic operation and rustls runs the key schedule; our code only lays out shares and secrets per RFC 10024 (classical first) and checks lengths. This is integration, not custom cryptography under the project rule. It is tested against OpenSSL 3.5 and offered upstream.
+- The keychain extension's client key becomes two CryptoKit Enclave keys, whose wrapped blobs sit in generic-password items in the shared access group (`AfterFirstUnlockThisDeviceOnly`, no biometric). This is built in the extension's own work. Prototype P10 (the key used from the extension while locked) reruns now for the new form.
