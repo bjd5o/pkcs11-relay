@@ -2,7 +2,9 @@
 # runs the milestone 2 and 3 gates.
 #   docker compose -f deploy/compose.test.yml up --build --exit-code-from client
 # Approver A approves (and pairs the client), B denies after a delay, C has an expired
-# attestation. Fixtures are generated fresh on every run.
+# attestation. Every run starts clean: the fixtures volume is emptied before generating, and the
+# relay's data lives in a tmpfs, so state from an earlier run (a paired client, a device's old
+# key) can't leak in.
 name: pkcs11-relay-test
 
 # One image for all test tooling, built once (by `fixtures`) and reused by the rest.
@@ -21,7 +23,8 @@ services:
       dockerfile: deploy/Dockerfile.test
     entrypoint: ["sh", "-c"]
     command:
-      - relay-test-approver gen-fixtures --out /fixtures --root /fixtures --relay-url https://relay:8443
+      - find /fixtures -mindepth 1 -delete
+        && relay-test-approver gen-fixtures --out /fixtures --root /fixtures --relay-url https://relay:8443
         && touch /fixtures/.ready && exec sleep infinity
     volumes: ["fixtures:/fixtures"]
     healthcheck:
@@ -35,7 +38,9 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.relay
     command: ["--config", "/fixtures/relay.toml", "serve"]
-    volumes: ["fixtures:/fixtures:ro", "relay-data:/data"]
+    volumes: ["fixtures:/fixtures:ro"]
+    # Fresh per run; owned by the image's nonroot user.
+    tmpfs: ["/data:uid=65532,gid=65532,mode=0700"]
     depends_on:
       fixtures: { condition: service_healthy }
     healthcheck:
@@ -93,4 +98,3 @@ services:
 
 volumes:
   fixtures:
-  relay-data:
