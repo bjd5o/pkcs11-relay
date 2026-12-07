@@ -78,13 +78,14 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<(), String> {
     if let Some(Cmd::Healthcheck { url, ca }) = &cli.command {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let mut b = reqwest::Client::builder().timeout(std::time::Duration::from_secs(5));
         if let Some(ca) = ca {
+            // The relay accepts only SecP384r1MLKEM1024, so the check must offer it.
             let pem = std::fs::read(ca).map_err(|e| format!("{}: {e}", ca.display()))?;
-            b = b.tls_certs_only(
-                reqwest::Certificate::from_pem_bundle(&pem).map_err(|e| e.to_string())?,
-            );
+            let roots = relay_core::tls::roots_from_pem(&pem)?;
+            b = b.tls_backend_preconfigured(relay_core::tls::client_config(roots)?);
+        } else {
+            relay_core::tls::install_outbound_default();
         }
         let r = b
             .build()

@@ -330,6 +330,8 @@ Single-shot `Seal` / `Open`, one message per context. The provider generates the
 
 ## 8. Relay HTTP authentication
 
+Transport: TLS 1.3 with the SecP384r1MLKEM1024 key exchange (RFC 10024, codepoint `0x11ED`) and no other group, both ways. The relay refuses a client that doesn't offer it, including TLS 1.2, classical groups, X25519MLKEM768 and pure ML-KEM; the provider and the apps offer nothing else (`relay_core::tls`). The relay's own calls to third parties (APNs, ntfy, keyservers) use the aws-lc-rs defaults.
+
 Every authenticated relay call carries:
 
 | Header | Value |
@@ -337,7 +339,7 @@ Every authenticated relay call carries:
 | `X-Relay-Key` | fingerprint of the signing key (a client identity key, or a device's relay-auth key, §8.4) |
 | `X-Relay-Time` | Unix seconds, ASCII decimal, no leading zeros |
 | `X-Relay-Nonce` | 16 random bytes from the OS CSPRNG, base64 (24 characters) |
-| `X-Relay-Signature` | base64 of the 64-byte signature (§1.4) |
+| `X-Relay-Signature` | base64 of the 4 691-byte dual signature (§1.4) |
 
 Signed bytes (`hash(body)` is SHA-256 of the exact body bytes; an empty body hashes to SHA-256 of the empty string):
 

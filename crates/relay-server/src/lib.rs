@@ -23,7 +23,8 @@ use state::{now, AppState};
 
 /// Build the shared state: open the database and the notifier.
 pub async fn build_state(cfg: Config) -> Result<Arc<AppState>, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Outbound calls (APNs, ntfy, keyservers) use the aws-lc-rs defaults.
+    relay_core::tls::install_outbound_default();
     let manifest_check = trust::ManifestCheck::new(&cfg)?;
     let signer_watch = signer_watch::SignerWatch::new(&cfg)?;
     let db = db::open(&cfg.data_dir).await?;
@@ -188,17 +189,17 @@ async fn shutdown() {
     tokio::select! { _ = ctrl_c => {}, _ = term => {} }
 }
 
-/// Serve HTTPS on `listener` with the PEM chain and key (rustls, ring provider).
+/// Serve HTTPS on `listener` with the PEM chain and key: TLS 1.3 with SecP384r1MLKEM1024 only
+/// (wire-format §8). Clients that don't offer the group fail the handshake.
 pub async fn serve_tls(
     listener: std::net::TcpListener,
     st: Arc<AppState>,
     cert: &std::path::Path,
     key: &std::path::Path,
 ) -> Result<(), String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key)
-        .await
-        .map_err(|e| format!("loading TLS certificate and key: {e}"))?;
+    let read = |p: &std::path::Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let config = relay_core::tls::server_config(&read(cert)?, &read(key)?)?;
+    let tls = axum_server::tls_rustls::RustlsConfig::from_config(std::sync::Arc::new(config));
     spawn_sweeper(st.clone());
     spawn_signer_watch(st.clone());
     let app = api::router(st).into_make_service_with_connect_info::<SocketAddr>();

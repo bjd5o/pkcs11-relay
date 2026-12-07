@@ -360,3 +360,12 @@ Decision (Brian):
 - Manifest and setup-link signatures must use SHA-384 or SHA-512; SHA-256 is now rejected. `relayctl` asks gpg for SHA-512, and the software signer makes ECDSA P-384 keys and signs with SHA-512.
 - Brainpool P-384/P-512 ECDSA would pass the curve rule, but rPGP 0.21.1 can't verify it, so it is left out.
 - Breaking: an existing Ed25519, P-256 or RSA-2048 signer key must be replaced, which means reconfiguring every client and app (spec: rotating the PGP key).
+
+## 2026-12-06: The relay link's TLS is hybrid-only; third-party calls keep defaults
+
+Context: step 2 of `docs/pqc-plan.md`. The earlier decisions to use `ring` (2026-11-15) are reversed by the PQ plan.
+Decision (taken in step 2, following the plan):
+- `relay_core::tls` holds the SecP384r1MLKEM1024 group and the relay link's provider: aws-lc-rs with that group only and TLS 1.3 cipher suites only. The relay's listener, the provider's and the approver's `ureq` agents, and the test approver's `reqwest` and WebSocket clients use it explicitly; none relies on the process default for the relay link.
+- The approver's unverified fetch of `relay-ca.pem` during setup also uses the hybrid provider, since it talks to the relay.
+- Third-party calls (APNs, ntfy, keyservers, `relay-server healthcheck` without `--ca`) use the aws-lc-rs defaults, installed as the process default in the relay.
+- `ureq` gains its `rustls-webpki-roots` feature (in its old default set), because without it a provider with no `relay_ca_file` would panic on the public roots.

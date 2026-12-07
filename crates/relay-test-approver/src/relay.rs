@@ -21,21 +21,9 @@ pub struct Relay {
     tls: Option<Arc<rustls::ClientConfig>>,
 }
 
+/// The relay link's TLS: trust only `pem`, offer only SecP384r1MLKEM1024 (wire-format §8).
 fn rustls_client_config(pem: &[u8]) -> Result<rustls::ClientConfig, String> {
-    use rustls::pki_types::{pem::PemObject, CertificateDer};
-    let mut roots = rustls::RootCertStore::empty();
-    for c in CertificateDer::pem_slice_iter(pem) {
-        roots
-            .add(c.map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| e.to_string())?
-    .with_root_certificates(roots)
-    .with_no_client_auth())
+    relay_core::tls::client_config(relay_core::tls::roots_from_pem(pem)?)
 }
 
 pub struct Reply {
@@ -55,14 +43,12 @@ impl Reply {
 impl Relay {
     /// `ca_pem`: the relay's trust anchors (PEM). Without it, only plain `http://` is usable.
     pub fn new(base: &str, key: Arc<SoftwareKey>, ca_pem: Option<&[u8]>) -> Result<Self, String> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let mut b = reqwest::Client::builder().timeout(std::time::Duration::from_secs(60));
         let mut tls = None;
         if let Some(pem) = ca_pem {
-            b = b.tls_certs_only(
-                reqwest::Certificate::from_pem_bundle(pem).map_err(|e| e.to_string())?,
-            );
-            tls = Some(Arc::new(rustls_client_config(pem)?));
+            let config = rustls_client_config(pem)?;
+            b = b.tls_backend_preconfigured(config.clone());
+            tls = Some(Arc::new(config));
         }
         Ok(Relay {
             base: base.trim_end_matches('/').to_string(),
@@ -185,11 +171,11 @@ pub async fn fetch(url: &str, ca_pem: Option<&[u8]>) -> Result<Vec<u8>, String> 
     if let Some(path) = url.strip_prefix("file://") {
         return std::fs::read(path).map_err(|e| format!("{path}: {e}"));
     }
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut b = reqwest::Client::builder();
-    if let Some(pem) = ca_pem {
-        b = b
-            .tls_certs_only(reqwest::Certificate::from_pem_bundle(pem).map_err(|e| e.to_string())?);
+    match ca_pem {
+        // A manifest the relay serves: the relay link's TLS.
+        Some(pem) => b = b.tls_backend_preconfigured(rustls_client_config(pem)?),
+        None => relay_core::tls::install_outbound_default(),
     }
     let client = b.build().map_err(|e| e.to_string())?;
     let r = client

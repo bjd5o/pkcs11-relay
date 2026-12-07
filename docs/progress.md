@@ -187,6 +187,8 @@ Found during the gates; out of scope for the MVP.
 - [x] Prototype 0(b): dual Enclave client keys from the keychain extension pass on the iPhone, in front and locked (`prototypes/ctk` P12, Brian, 2026-12-07). Mac not run
 - [x] Step 1, relay-core: dual P-256 + ML-DSA-87 keys and signatures, a `Signature` type, software dual keys, dual-key policy for device, client, relay-auth and admin-auth keys, HPKE MLKEM1024-P384 sealing (`relay-pkcs11/result/v2`), regenerated golden vectors; dependent crates updated, the provider's file key is dual and an old one asks for a re-pair
 - [x] Manifest signer key floor (RSA ≥ 3072, ECDSA P-384/P-521, Ed448) and SHA-384/SHA-512 only, for manifests, setup links and signer status; gpg vectors regenerated with refusal cases (decisions, 2026-12-06)
+- [x] Step 2: rustls, webpki, reqwest, ureq and axum-server on aws-lc-rs (ring is gone); `relay_core::tls` with the SecP384r1MLKEM1024 group and a TLS 1.3, hybrid-only provider, used by the relay listener, the provider, the approver and the test approver; third-party calls keep the aws-lc-rs defaults; a test that the relay refuses classical, X25519MLKEM768, pure ML-KEM and TLS 1.2 clients
+- [x] Step 2, Docker gate (2026-12-07): milestone 2 and 3 gates pass with every link on SecP384r1MLKEM1024; the static musl relay builds aws-lc-sys with no Dockerfile change. `tests/macos-gate.sh` and `tests/sim-lib.sh` poll health with `relay-server healthcheck`, since curl can't offer the group (scripts not rerun)
 - [ ] Step 1, RFC 9980 verification: blocked on an rPGP release that builds with `ml-kem` 0.3 (decisions, 2026-12-06)
 - [ ] Open item: move the classical half of dual signatures from P-256 to a stronger curve once the Secure Enclave supports one
 

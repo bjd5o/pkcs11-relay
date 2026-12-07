@@ -25,6 +25,7 @@ pub mod setup_link;
 pub mod signer;
 pub mod signing;
 pub mod symmetric;
+pub mod tls;
 
 pub use attestation::{check_id, verify_attestation};
 pub use error::{Error, FailureRow, Result};

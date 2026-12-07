@@ -1,5 +1,6 @@
 # Shared by the simulator tests (tests/sim-e2e.sh, tests/sim-provider.sh); source it after
-# setting W (work directory) and PORT. Needs Xcode, python3 and curl.
+# setting W (work directory) and PORT. Needs Xcode and python3. The relay accepts only
+# SecP384r1MLKEM1024, which curl doesn't offer, so health polls use `relay-server healthcheck`.
 
 # pick_simulator PREFIX [NAME]: sets UDID, DEST (an xcodebuild destination) and SIM (a
 # description). Target the simulator by id: a name alone means "that name on the newest
@@ -46,7 +47,7 @@ start_relay() {
     target/debug/relay-server --config "$W/relay.toml" serve >"$W/relay.log" 2>&1 &
   RELAY_PID=$!
   i=0
-  until curl -fs --cacert "$W/relay-ca.pem" "https://localhost:$PORT/healthz" >/dev/null; do
+  until target/debug/relay-server healthcheck --url "https://localhost:$PORT/healthz" --ca "$W/relay-ca.pem" >/dev/null 2>&1; do
     i=$((i + 1)); [ $i -gt 50 ] && { echo "relay did not start"; cat "$W/relay.log"; exit 1; }
     sleep 0.2
   done
