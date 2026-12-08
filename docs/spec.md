@@ -188,7 +188,7 @@ The provider holds no private keys and no key list of its own. It builds its slo
 | Manifest signer | OpenPGP public key | The only root of trust |
 | Manifest cache | `/var/lib/relay-pkcs11/manifest.json` | Last verified manifest, for restarts and outages |
 | Client id | `openbao-pi5` | Names this requester to the relay and the approver |
-| Client identity key | `/var/lib/relay-pkcs11/client.key` (Ed25519 or P-256) | Signing requests; it can only ask, never approve |
+| Client identity key | `/var/lib/relay-pkcs11/client.key`: a dual P-384 + ML-DSA-87 key (P-256 + ML-DSA-87 accepted), held in the Secure Enclave on Macs and iPads that have one, otherwise in the file | Signing requests; it can only ask, never approve |
 | Purpose text | `OpenBao unseal on pi5` | Context shown on the approval screen |
 | Timeout | 90 s | How long an operation waits before failing |
 | Clock skew | 60 s | Tolerance when checking attestation windows |
@@ -266,7 +266,7 @@ The approver app is the only place a request becomes an operation: it checks who
 
 **Responsibilities**
 
-- **Device key.** At enrollment, generate a non-exportable P-256 signing key in the Secure Enclave, Android Keystore (StrongBox where available) or a TPM. It signs every response, denial and error.
+- **Device key.** At enrollment, generate a non-exportable dual signing key, P-384 (P-256 where the platform can't make P-384) plus ML-DSA-87, in the Secure Enclave, Android Keystore (StrongBox where available) or a TPM. It signs every response, denial and error, and both halves must verify.
 - **Attestation.** Hold a current attestation statement signed by a manifest `attest` key and attach it to every response. Renew it early, during an approval that already has the YubiKey present.
 - **Advertise.** Register with the relay the hardware keys it can operate, its device key, its attestation and its push token; update the registration whenever any of them changes.
 - **Client grants.** Keep every client grant and revocation it has verified. Sign a grant with the `attest` key when the person approves a pairing or changes a client, and renew a client's grant during an approval once three quarters of its window has passed or once it has lapsed, with a notice on the approval screen. Never go back to a grant with a lower sequence number than one already seen. Answer a client only once the person has accepted it on this device: by approving its pairing here, by changing or renewing it here, or by approving its first request here, which carries a notice saying so.
@@ -406,7 +406,7 @@ Only hardware keys perform protected operations, only your PGP key decides which
 | `attest` key | Hardware key | The card, in its own slot | Signing device attestation statements, client grants and client revocations |
 | Device key | Approver app | Secure Enclave, Android Keystore or TPM | Signing responses, denials and errors |
 | Relay-auth and admin-auth keys | Approver app | Same as the device key, which vouches for both | Authenticating relay calls; the admin-auth key, behind a biometric, for listing and changing clients |
-| Client identity key | Provider, or the keychain extension | File on the client host, mode `0600`; for the extension, the Secure Enclave, usable after the first unlock without a biometric | Signing requests |
+| Client identity key | Provider, or the keychain extension | The Secure Enclave on Macs and iPads that have one (the file holds its wrapped blobs), otherwise a file on the client host; either file owned by the user, mode `0600`, in a directory only the user can write; for the extension, the Secure Enclave, usable after the first unlock without a biometric | Signing requests |
 | One-time reply key | Provider, or the keychain extension | Process memory, one per request | Opening that request's result |
 | Relay TLS key | Relay | Relay host | Transport encryption |
 | Push credentials | Relay | Relay host | Sending the doorbell |
@@ -436,7 +436,9 @@ Only hardware keys perform protected operations, only your PGP key decides which
 - The client trusts the response only if the attestation verifies against a manifest `attest` key, is inside its window, names the key that made `device_sig`, and that key is not in the manifest's `revoked_devices`.
 - Sealed result, encrypted to `reply_pub`: the output bytes in the exact format the PKCS#11 mechanism returns.
 
-**Suite.** OpenPGP for the manifest; HPKE (RFC 9180) with DHKEM(P-256, HKDF-SHA256) and AES-256-GCM for sealing results; ECDSA P-256 for device keys (the Secure Enclave's only curve) and attestation statements; Ed25519 or P-256 for client signatures; deterministic CBOR encoding so every party signs identical bytes.
+**Suite.** OpenPGP for the manifest; HPKE (RFC 9180) with the hybrid KEM MLKEM1024-P384 and AES-256-GCM for sealing results; dual signatures, ECDSA P-384 plus ML-DSA-87, for client, device, relay-auth and admin-auth keys, both halves verified; ECDSA P-256 for attestation statements, grants and revocations until cards support ML-DSA; TLS 1.3 with SecP384r1MLKEM1024 only between the relay and its clients and devices; deterministic CBOR encoding so every party signs identical bytes (`docs/pqc-plan.md`, `docs/wire-format.md` §1.4, §2, §7, §8).
+
+**Warning: the P-256 fallback.** Apple documents P-256 as the Secure Enclave's only curve; P-384 works there unofficially. Where a platform refuses P-384, a dual key falls back to P-256 + ML-DSA-87. Its classical half then gives about 128-bit security, below the 192 bits of the P-384 used in sealing and TLS; it only matters if ML-DSA-87 is broken while no quantum computer exists.
 
 ## Threat model
 
@@ -514,7 +516,7 @@ The MVP is built around one Rust core shared by every component: the provider, r
 
 | Component | Stack | Why |
 | --- | --- | --- |
-| Shared core | Rust: `ciborium` (CBOR), `p256`, `ed25519-dalek`, `hpke`, `sha2`, `pgp` (rPGP), `rustls-webpki` and `x509-cert` (YubiKey attestation chains) | One implementation of every format and check; pure Rust, so it cross-compiles to iOS and Android |
+| Shared core | Rust: `ciborium` (CBOR), `p256`, `p384`, `ml-dsa`, `ed25519-dalek`, `hpke` (with ML-KEM), `sha2`, `pgp` (rPGP), `rustls` on `aws-lc-rs` (hybrid TLS), `rustls-webpki` and `x509-cert` (YubiKey attestation chains) | One implementation of every format and check; pure Rust, so it cross-compiles to iOS and Android |
 | PKCS#11 provider | Rust `cdylib` and `staticlib`; PKCS#11 front end forked from google/native-pkcs11; `ureq` with `rustls` | A native C ABI without writing C; blocking HTTP avoids running an async runtime inside someone else's process |
 | Relay | Rust: `axum`, `tokio`, `sqlx` (SQLite); APNs, FCM HTTP v1 and ntfy senders | Shares the core's types; one static binary makes a small image |
 | Enrollment CLI | Rust: `yubikey` crate (PIV over PC/SC); rPGP or `gpg` for signing | Same core, run on the admin workstation |
@@ -570,7 +572,7 @@ The core owns everything that must agree byte for byte across components; platfo
 
 - **Wire format.** Serde types for the request, attestation statement and response (deterministic CBOR) and for the manifest (JSON), each with a `v` field and its context string. A short written wire-format spec sits next to the code.
 - **Verification as pure functions.** `verify_manifest(bytes, signature, signer, cached)`, `verify_attestation(statement, manifest, now, skew)` and `verify_response(response, request, manifest, now)`. They take the time as an argument, so expiry and skew are testable.
-- **Crypto.** ECDSA P-256, Ed25519, HPKE base mode and SHA-256 from audited RustCrypto crates, plus OpenPGP signature verification. No custom primitives.
+- **Crypto.** ECDSA P-256 and P-384, ML-DSA-87, Ed25519, HPKE base mode with ML-KEM-1024 and SHA-2 from audited RustCrypto crates; TLS key exchange from aws-lc through rustls; OpenPGP signature verification. No custom primitives.
 - **PIV over APDUs.** `SELECT`, `VERIFY`, `GENERAL AUTHENTICATE` (decrypt and sign) and `GET DATA` (certificates), plus the format fix-ups: OAEP decoding, PKCS#1 v1.5 DigestInfo padding, DER to raw ECDSA. Platforms only move APDU bytes through a `CardTransport` trait, so one PIV implementation serves every app and the attest-key signing in the CLI.
 - **Approval content.** For the MVP, a hex and hash view plus the requester's claims, clearly separated; decoders for X.509 CSRs, git objects and SSH come later behind the same interface.
 - **Test vectors.** Golden files for every message type, valid and invalid, run in CI against every binding (Rust, Swift, Kotlin).
@@ -599,7 +601,7 @@ One Rust crate builds a loadable module for Linux and macOS and a static library
 **Per platform**
 
 - **Linux:** `x86_64` and `aarch64` builds, each for glibc and musl, because the module must match the libc of the process that loads it (Debian-based and Alpine-based images differ). Ship `.deb`, `.rpm` and a tarball installing `/usr/lib/pkcs11/librelay-pkcs11.so`, plus a p11-kit module file so p11-kit-aware software finds it.
-- **macOS:** a universal (`arm64` and `x86_64`) `.dylib`, signed with a Developer ID and notarized, distributed through a Homebrew tap. Apps that enforce library validation will not load any third-party module; most command-line tools and OpenSSL-based software will.
+- **macOS:** an Apple silicon `.dylib` for macOS 26 or later (it keeps its client key in the Secure Enclave, which needs Enclave ML-DSA-87), signed with a Developer ID and notarized, distributed as a release asset installed with mise. Apps that enforce library validation will not load any third-party module; most command-line tools and OpenSSL-based software will.
 - **iPadOS:** apps cannot load third-party PKCS#11 modules at run time, so the provider ships as an XCFramework static library that an iPad app links and calls through the standard PKCS#11 C API, demonstrated by a small sample app. Exposing relay keys to every app on the system is the keychain extension's job (Approver application), after milestone 7. An app that links the provider can pass its own purpose and consumer text, which the keychain can't carry.
 
 ### Relay server (`relay-server`)
@@ -617,7 +619,7 @@ The relay is one static binary in a small image, holding its registries in SQLit
 
 - Multi-stage build: compile a static musl binary, copy it into `gcr.io/distroless/static`; multi-arch `amd64` and `arm64`, so it runs on the Pi.
 - Runs as a non-root user; one volume, `/data`, for SQLite and push credentials; config from a TOML file with environment-variable overrides.
-- TLS terminated by the relay or by a reverse proxy such as Caddy; reachable only on the tailnet by default.
+- TLS terminated by the relay, offering SecP384r1MLKEM1024 only; a reverse proxy in front would have to do the same. Reachable only on the tailnet by default.
 - An example Compose file with the relay, the test approver and a client container that runs `pkcs11-tool` against the provider doubles as the integration environment.
 
 ### Enrollment CLI (`relayctl`)
@@ -651,7 +653,7 @@ Every app has the same five screens and the same core; platforms differ only in 
 | --- | --- | --- | --- | --- | --- |
 | iOS | SwiftUI | Secure Enclave (CryptoKit) | NFC (CoreNFC or YubiKit); USB-C or Lightning (YubiKit) | APNs, with a Notification Service Extension that shows the request summary | App Store, TestFlight for the MVP |
 | iPadOS | Same app | Secure Enclave | USB-C or Lightning only: iPads have no NFC reader | APNs | Same app |
-| macOS | Same app | Secure Enclave (Apple silicon or T2) | USB through CryptoTokenKit `TKSmartCard`, or your existing CryptoTokenKit extension | APNs; WebSocket while running | Mac App Store, or Developer ID and notarization |
+| macOS | Same app | Secure Enclave (Apple silicon, macOS 26) | USB through CryptoTokenKit `TKSmartCard`, or your existing CryptoTokenKit extension | APNs; WebSocket while running | Mac App Store, or Developer ID and notarization |
 | Android | Kotlin, Jetpack Compose | Android Keystore, StrongBox when present | NFC `IsoDep` or USB (yubikit-android) | FCM high-priority data message | APK, then Play Store |
 | Linux | Rust, GTK4 | TPM 2.0 (`tss-esapi`, `/dev/tpmrm0`) | PC/SC through `pcscd` | WebSocket held by a systemd user service; desktop notification | Flatpak with PC/SC and TPM access, or `.deb` |
 
