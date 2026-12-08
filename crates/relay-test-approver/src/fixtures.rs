@@ -378,10 +378,10 @@ pub fn generate(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(
-            out.join("client.pem"),
-            std::fs::Permissions::from_mode(0o600),
-        );
+        // The provider refuses a client key file with group or other access.
+        let key = out.join("client.pem");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("{}: {e}", key.display()))?;
     }
     Ok(())
 }

@@ -192,5 +192,6 @@ Found during the gates; out of scope for the MVP.
 - [ ] Step 1, RFC 9980 verification: blocked on an rPGP release that builds with `ml-kem` 0.3 (decisions, 2026-12-06)
 - [x] Spike P13/P14: Secure Enclave P-384 keys work on the Mac and the iPhone, also behind one Face ID with ML-DSA-87 (unsupported by Apple; `prototypes/ctk`)
 - [x] `p384+mldsa87` dual keys in relay-core, preferred for new keys; `p256+mldsa87` still accepted (decisions, 2026-12-07)
-- [ ] Enclave code prefers P-384 with a P-256 fallback (steps 3 and 4)
+- [x] Step 3: the provider's client key in the Secure Enclave on macOS and iPadOS: a Swift shim (`crates/relay-pkcs11/swift`) built by `build.rs`, P-384 preferred with a P-256 fallback, tagged JSON key file; strict modes for every client key file, Enclave or PEM (owner, 0600, directory not writable by others), checked before parsing, PEM file keys still load; deployment target 26; macOS dylib and iOS XCFramework (device, simulator) build and SampleSigner links (decisions, 2026-12-07). Enclave test (`RELAY_TEST_ENCLAVE=1`) passes on Brian's Mac (2026-12-07): a P-384 key created, signed, reloaded, and refused with another key's genuine ML-DSA blob
+- [ ] Step 4: the approver's Enclave device key prefers P-384 with a P-256 fallback
 

@@ -31,7 +31,7 @@ mise use -g github:bjd5o/pkcs11-relay@0.7.0
 
 **By hand:** download `relay-pkcs11-v0.7.0-aarch64-apple-darwin.tar.gz` and `SHA256SUMS` from the GitHub release, check it with `shasum -a 256 -c SHA256SUMS --ignore-missing`, and unpack it anywhere. The dylib is notarized, so a browser download loads without a Gatekeeper prompt (macOS checks the ticket online the first time).
 
-The Nix and Flox build needs macOS 14 or newer; the release build needs macOS 13 or newer.
+The release build needs macOS 26 or newer on Apple silicon: the provider keeps its client key in the Secure Enclave, which needs Enclave ML-DSA-87. (The Nix and Flox build can't compile the Enclave shim yet.)
 
 ## Configuration
 

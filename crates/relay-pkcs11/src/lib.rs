@@ -11,6 +11,7 @@
 #![allow(clippy::unnecessary_cast)]
 
 pub mod client;
+pub mod client_key;
 pub mod config;
 pub mod discovery;
 #[allow(unsafe_code)]

@@ -379,3 +379,24 @@ Decision (Brian: "Accept both, prefer P-384"):
 - New keys prefer P-384: `SoftwareKey::generate_dual` makes `p384+mldsa87`, and `generate_dual_p256` the fallback. The provider's new file keys are P-384; existing P-256 dual keys keep working. The platform key interface (`DeviceKey`) hands over the classical point (65 or 97 bytes); Enclave code prefers P-384 and falls back to P-256 if the platform refuses (steps 3 and 4).
 - Not changed: the attest key (PIV) and attestation formats, which wait for card support.
 - Risk: an OS release could stop accepting P-384 in the Enclave, or change the `toid` blob. New keys would then fall back to P-256; keys that no longer load mean re-enrolling devices or re-pairing clients.
+
+## 2026-12-07: The provider's Enclave key file, SHA-384 blob checksums, macOS 26
+
+Context: step 3 of `docs/pqc-plan.md`. While testing the Enclave client key, a test handed the Enclave a P-384 `toid` blob with one byte flipped. The first load wrongly succeeded; on a rerun the Secure Enclave Processor panicked ("SEP Panic: sks") and took the Mac down with a kernel panic. CryptoKit P-256 and ML-DSA-87 blobs had been refused cleanly in prototype 0(d).
+Decision (Brian):
+- The key file the provider's `client_key` names is either PEM (the file key) or tagged JSON for the Enclave key (format in the plan, "The provider's client key"). Unknown fields are refused.
+- P-384 stays the preferred classical half in the Enclave ("Keep P-384 with checksum, but use SHA-384"). Each blob carries its SHA-384, and the provider checks both before any Enclave call; a mismatch fails with "the file is damaged … delete it and pair again". This catches accidental damage. It can't stop a process running as the user that rewrites the file on purpose, but such a process could also call the Enclave directly.
+- No test, in Rust or Swift, ever hands the Enclave an altered blob. Tests that need the Enclave run only with `RELAY_TEST_ENCLAVE=1`.
+- The macOS dylib, the iPadOS XCFramework and the SampleSigner app target macOS and iPadOS 26 (was 13 and 17). Older macOS can't load the provider anymore. The approver app's target is unchanged here (step 4).
+- To consider: reporting the SEP panic to Apple Product Security.
+
+## 2026-12-07: Strict modes instead of blob checksums
+
+Context: the Enclave key file carried a SHA-384 per blob (decision above). Anyone who can rewrite the blobs can rewrite their digests, so they guarded only against corruption. A signature over the blobs from a key the provider trusts would need a trust anchor the writer can't change; the only one is the manifest chain, through pairing. Either way, the writer runs as the user and can hand the Enclave a bad blob without the provider.
+Decision (Brian: "Drop hash, strict perms"):
+- The SHA-384 fields are gone; the file is `v`, `kind`, `classical`, `classical_blob`, `mldsa87_blob`, `public_key`.
+- Before a client key file is parsed, the provider checks the open file and its directory, OpenSSH-style. The file must be a regular file owned by the effective user, with no group or other access. Its directory (after resolving symlinks) must be owned by that user or root, with no group or other write. Anything else fails with the fix ("it must be yours, mode 0600, in a directory only you can write"). The effective uid comes from `geteuid` in the C ABI module, with no new dependency.
+- Directories the provider creates for a key file are 0700.
+- PEM file keys get the same rule (Brian: no existing installs to protect). A loose PEM key, which used to only warn, is now refused; `gen-fixtures` fails if it can't make `client.pem` 0600.
+- The checksum bullets of the decision above are superseded.
+

@@ -21,7 +21,7 @@ env -u IPHONEOS_DEPLOYMENT_TARGET -u MACOSX_DEPLOYMENT_TARGET \
 
 TARGETS="aarch64-apple-ios aarch64-apple-ios-sim"
 for t in $TARGETS; do
-  IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo build -p relay-pkcs11 --lib --profile "$PROFILE" --target "$t"
+  IPHONEOS_DEPLOYMENT_TARGET=26.0 cargo build -p relay-pkcs11 --lib --profile "$PROFILE" --target "$t"
 done
 
 # Only the headers and the module map go into the framework, not the README.
