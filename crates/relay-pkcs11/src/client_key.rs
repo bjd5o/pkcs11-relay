@@ -117,12 +117,6 @@ impl Classical {
             Classical::P384 => relay_core::keys::Algorithm::P384MlDsa87,
         }
     }
-    fn name(self) -> &'static str {
-        match self {
-            Classical::P256 => "p256",
-            Classical::P384 => "p384",
-        }
-    }
 }
 
 /// Load the client key at `path`, or make one if there is none.
@@ -307,6 +301,13 @@ mod enclave {
             match self {
                 Classical::P256 => Kind::P256,
                 Classical::P384 => Kind::P384,
+            }
+        }
+        /// The key file's `classical` tag (only Enclave keys are written).
+        fn name(self) -> &'static str {
+            match self {
+                Classical::P256 => "p256",
+                Classical::P384 => "p384",
             }
         }
     }

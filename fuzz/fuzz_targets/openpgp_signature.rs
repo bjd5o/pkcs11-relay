@@ -2,7 +2,7 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
-const SIGNER: &[u8] = include_bytes!("../../crates/relay-core/tests/vectors/pgp/signer-ed25519.asc");
+const SIGNER: &[u8] = include_bytes!("../../crates/relay-core/tests/vectors/pgp/signer-p384.asc");
 const MANIFEST: &[u8] = include_bytes!("../../crates/relay-core/tests/vectors/fixture/manifest.json");
 
 fuzz_target!(|data: &[u8]| {
