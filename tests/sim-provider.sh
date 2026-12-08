@@ -10,7 +10,7 @@
 # PKCS#11.
 #
 #   tests/sim-provider.sh [simulator name]   (default: an iPad on the newest runtime the SDK covers)
-# Needs: Xcode, the iOS Rust targets (mise.toml), xcodegen (mise.toml), python3. No YubiKey.
+# Needs: Xcode, the project Flox environment (Rust with the iOS targets, xcodegen), python3. No YubiKey.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"

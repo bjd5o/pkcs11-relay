@@ -390,6 +390,15 @@ Decision (Brian):
 - The macOS dylib, the iPadOS XCFramework and the SampleSigner app target macOS and iPadOS 26 (was 13 and 17). Older macOS can't load the provider anymore. The approver app's target is unchanged here (step 4).
 - To consider: reporting the SEP panic to Apple Product Security.
 
+## 2026-12-07: mise is the only distribution; Flox holds the dev tools; the Nix flake is gone
+
+Context: step 3 links a Swift shim into the provider on macOS, built with Xcode's `swiftc`. The Nix build has no Xcode in its sandbox and failed (`tool 'swiftc' not found`). A provider without the Enclave on Macs was ruled out.
+Decision (Brian):
+- `flake.nix` and `flake.lock` are removed, with the `nix flake check` steps in CI. The provider ships only as release assets, installed with `mise use github:bjd5o/pkcs11-relay@<version>` on macOS and Linux. This reverses the flake as "the main path" in `docs/milestone-7.md`.
+- Development tools live in the project Flox environment (`.flox/env`), as many as possible, so tools aren't split between mise and Flox: rustup, cargo-fuzz, xcodegen, GnuPG, docker, docker-compose, colima, yubikey-manager, OpenSC, OpenSSL, `pkcs11-provider` and OpenSSH. `mise.toml` and `mise.lock` are removed; mise is only how users install the provider. Xcode comes from Apple.
+- Rust is pinned once, as `RUSTUP_TOOLCHAIN` in the Flox manifest; its hook installs that toolchain with rustfmt, clippy and (on macOS) the iOS targets. CI reads the version from there. The Docker images' `rust:<version>-` tags must match it by hand, as the `sync-rust` task that synced them is gone.
+- The macOS CI jobs move to `macos-26`, since the dylib and SampleSigner target 26.
+
 ## 2026-12-07: Strict modes instead of blob checksums
 
 Context: the Enclave key file carried a SHA-384 per blob (decision above). Anyone who can rewrite the blobs can rewrite their digests, so they guarded only against corruption. A signature over the blobs from a key the provider trusts would need a trust anchor the writer can't change; the only one is the manifest chain, through pairing. Either way, the writer runs as the user and can hand the Enclave a bad blob without the provider.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run one cargo-fuzz target from its committed seeds: fuzz/run.sh <target> [seconds]
-# (or `mise run fuzz <target> [seconds]`). Installs the pinned nightly on first use.
+# (inside `flox activate`). Installs the pinned nightly on first use.
 set -euo pipefail
 NIGHTLY=nightly-2026-11-01
 here="$(cd "$(dirname "$0")" && pwd)"

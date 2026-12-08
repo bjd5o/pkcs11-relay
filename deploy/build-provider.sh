@@ -8,7 +8,7 @@
 set -euo pipefail
 libc="${1:?usage: deploy/build-provider.sh gnu|musl}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
-# Rust version: kept equal to mise.toml by `mise run sync-rust`.
+# Rust version: kept equal to RUSTUP_TOOLCHAIN in .flox/env/manifest.toml.
 case "$libc" in
   gnu)  image=rust:1.95.0-bookworm; prep=true ;;
   # Rust's musl targets link statically by default, which rules out a cdylib; the provider
