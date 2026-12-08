@@ -69,6 +69,14 @@ jobs:
           rustup default "$RUST"
       - run: brew install xcodegen
       - run: tests/sim-e2e.sh
+        env:
+          RELAY_TEST_LOGS: ${{ runner.temp }}/sim-e2e-logs
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: sim-e2e-logs
+          path: ${{ runner.temp }}/sim-e2e-logs
+          if-no-files-found: ignore
       # Milestone 7: the provider's sample app signs in the simulator (tests/sim-provider.sh),
       # and builds for iOS devices (unsigned).
       - run: tests/sim-provider.sh

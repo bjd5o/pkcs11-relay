@@ -66,6 +66,10 @@ xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme RelayApprover \
   SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) DEBUG RELAY_TEST_CARD' \
   test >"$W/xcodebuild.log" 2>&1 || {
     grep -E "error|failed|XCTAssert" "$W/xcodebuild.log" | tail -30
+    # CI uploads these (RELAY_TEST_LOGS) when the job fails.
+    if [ -n "${RELAY_TEST_LOGS:-}" ]; then
+      mkdir -p "$RELAY_TEST_LOGS" && cp "$W"/*.log "$RELAY_TEST_LOGS"/
+    fi
     echo "--- client"; cat "$W/client.log"; echo "--- relay"; tail -20 "$W/relay.log"
     exit 1
   }

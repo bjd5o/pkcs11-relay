@@ -46,7 +46,11 @@ final class SimEndToEnd: XCTestCase {
         pinField.tap()
         pinField.typeText(pin)
         app.buttons["enroll"].tap()
-        XCTAssertTrue(element(app, "attestation-valid").waitForExistence(timeout: 60), "enrolled")
+        if !element(app, "attestation-valid").waitForExistence(timeout: 60) {
+            // Show what the app shows instead (an error, usually).
+            XCTFail("not enrolled:\n\(app.debugDescription)")
+            return
+        }
 
         // Approve the client's pairing for the unseal key.
         app.tabBars.buttons["Requests"].tap()

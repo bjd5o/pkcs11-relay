@@ -40,7 +40,8 @@ p11 -L >"$W/slots" 2>&1
 check "pkcs11-tool -L lists one slot per manifest token" sh -c "grep -c 'token label *: softcard-' $W/slots | grep -qx 3"
 p11 --token-label softcard-a -O >"$W/objs" 2>&1
 check "-O lists the slot's keys with manifest labels" sh -c "for l in openbao-unseal sign-ec sign-rsa auth-ec auth-rsa; do grep -q \"label: *\$l\$\" $W/objs || exit 1; done"
-check "-O shows manifest IDs (sign-ec = 02)" grep -q "ID: *02" "$W/objs"
+# OpenSC 0.26 prints the ID as hex ("ID: 02"); 0.27 prints a short one as "ID: 2 (0x02)".
+check "-O shows manifest IDs (sign-ec = 02)" grep -qE "ID: *(02|2 \(0x02\))\$" "$W/objs"
 check "no attest key, no key the client was not approved for" sh -c "! grep -qE 'label: *(attest|unapproved)\$' $W/objs"
 
 # Public keys, read through the provider.
