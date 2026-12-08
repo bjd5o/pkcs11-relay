@@ -152,6 +152,9 @@ Prototypes P13 and P14 (`prototypes/ctk`) showed that the Secure Enclave on the 
 2. Provider (file key), relay, test approver, relayctl, softcard ML-DSA slots; TLS on `aws-lc-rs`; Docker gate.
 3. Provider Enclave key on macOS and iPadOS (Swift shim, build script).
 4. Apple app: `EnclaveKey`, deployment target 26.
+   - Done 2026-12-07: each of the device, relay-auth and admin keys is an Enclave P-384 `SecKey` (its `toid` blob; P-256 through CryptoKit if the Enclave refuses P-384) plus a CryptoKit ML-DSA-87 key, with the same access control on both halves. One evaluated `LAContext` signs with both (P14).
+   - Both blobs sit in one data-protection keychain item per key, as JSON (`v`, `classical`, `classical_blob`, `mldsa87_blob`). A pre-dual item is refused with "reset the app and enroll again".
+   - The simulator uses software P-384 and ML-DSA-87 keys, as before for P-256.
 5. Card-side PQ signing (PIV ML-DSA slots, an OpenPGP v6 card signer) once hardware or final specs exist.
 6. Docs: spec, wire format, defaults table, the P-256 warning, `progress.md`.
 

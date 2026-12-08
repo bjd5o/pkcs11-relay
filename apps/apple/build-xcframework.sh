@@ -25,7 +25,7 @@ env -u IPHONEOS_DEPLOYMENT_TARGET -u MACOSX_DEPLOYMENT_TARGET \
 TARGETS="aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin"
 for t in $TARGETS; do
   # shellcheck disable=SC2086
-  IPHONEOS_DEPLOYMENT_TARGET=17.0 MACOSX_DEPLOYMENT_TARGET=14.0 \
+  IPHONEOS_DEPLOYMENT_TARGET=26.0 MACOSX_DEPLOYMENT_TARGET=26.0 \
     cargo build -p relay-ffi --lib --profile "$PROFILE" --target "$t" $FEATURE_ARGS
 done
 

@@ -409,3 +409,12 @@ Decision (Brian: "Drop hash, strict perms"):
 - PEM file keys get the same rule (Brian: no existing installs to protect). A loose PEM key, which used to only warn, is now refused; `gen-fixtures` fails if it can't make `client.pem` 0600.
 - The checksum bullets of the decision above are superseded.
 
+## 2026-12-07: The approver app's dual Enclave keys
+
+Context: step 4 of `docs/pqc-plan.md`. The app's device, relay-auth and admin keys were single CryptoKit Enclave P-256 keys, each blob in its own keychain item.
+Decision (taken in step 4, following the plan and "Accept both, prefer P-384"):
+- Each key is a dual key: P-384 through Security.framework (`SecKeyCreateRandomKey` with the Enclave token; the wrapped blob is the `toid` attribute, reloaded with `SecKeyCreateWithData` and `kSecUseAuthenticationContext`), or P-256 through CryptoKit if the Enclave refuses P-384, plus CryptoKit ML-DSA-87. Both halves get the same access control: `.privateKeyUsage`, plus `.biometryCurrentSet` for the device and admin keys, `WhenUnlockedThisDeviceOnly`.
+- One keychain item per key holds both blobs as JSON, so the halves are written and deleted together. The account names are unchanged.
+- An item from before dual keys is not migrated: loading fails with "reset the app and enroll again" (Brian: no existing installs to protect).
+- The app targets iOS and macOS 26 (was 17 and 14), and `build-xcframework.sh` builds RelayFFI for 26.
+
