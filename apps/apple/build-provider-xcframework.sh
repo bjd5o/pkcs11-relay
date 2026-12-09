@@ -6,6 +6,7 @@
 #
 #   apps/apple/build-provider-xcframework.sh                 # release
 #   PROFILE=dev apps/apple/build-provider-xcframework.sh     # debug, faster
+#   TARGETS=aarch64-apple-ios-sim apps/apple/build-provider-xcframework.sh   # only some slices
 set -eu
 cd "$(dirname "$0")/../.."
 PROFILE=${PROFILE:-release}
@@ -19,10 +20,12 @@ rm -rf "$FW" "$OUT/provider-headers"
 env -u IPHONEOS_DEPLOYMENT_TARGET -u MACOSX_DEPLOYMENT_TARGET \
   cargo build -p relay-pkcs11 --lib --profile "$PROFILE"
 
-TARGETS="aarch64-apple-ios aarch64-apple-ios-sim"
-for t in $TARGETS; do
-  IPHONEOS_DEPLOYMENT_TARGET=26.0 cargo build -p relay-pkcs11 --lib --profile "$PROFILE" --target "$t"
-done
+TARGETS=${TARGETS:-aarch64-apple-ios aarch64-apple-ios-sim}
+# One cargo run for every slice, so they compile side by side rather than one after another.
+TARGET_ARGS=""
+for t in $TARGETS; do TARGET_ARGS="$TARGET_ARGS --target $t"; done
+# shellcheck disable=SC2086
+IPHONEOS_DEPLOYMENT_TARGET=26.0 cargo build -p relay-pkcs11 --lib --profile "$PROFILE" $TARGET_ARGS
 
 # Only the headers and the module map go into the framework, not the README.
 mkdir -p "$OUT/provider-headers"

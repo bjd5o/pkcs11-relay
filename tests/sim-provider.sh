@@ -28,21 +28,38 @@ trap cleanup EXIT INT TERM
 # shellcheck source=tests/sim-lib.sh
 . "$ROOT/tests/sim-lib.sh"
 
-echo "== build"
+pick=$(pick_simulator iPad "$SIM")
+UDID=${pick%% *}
+SIM=${pick#* }
+DEST="platform=iOS Simulator,id=$UDID"
+boot_simulator "$UDID"
+
+step "build the relay and test approver"
 cargo build -q -p relay-server -p relay-test-approver
-PROFILE=dev apps/apple/build-provider-xcframework.sh
+step "build RelayPKCS11.xcframework"
+# Only the simulator slice; CI builds the device slice and the device app in apple-device.
+PROFILE=dev TARGETS=aarch64-apple-ios-sim apps/apple/build-provider-xcframework.sh
 (cd apps/apple && xcodegen -q)
 
-pick_simulator iPad "$SIM"
 # A fresh install, so the provider creates a new client key: the container (and the key in it)
 # otherwise survives from the last run, and re-importing a config keeps an existing key.
 BUNDLE=$(xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme SampleSigner -showBuildSettings 2>/dev/null |
   awk '$1 == "PRODUCT_BUNDLE_IDENTIFIER" { print $3; exit }')
-xcrun simctl boot "$UDID" 2>/dev/null || true
+
+step "build the sample app and UI tests for '$SIM'"
+xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme SampleSigner \
+  -destination "$DEST" \
+  build-for-testing >"$W/xcodebuild-build.log" 2>&1 || {
+    grep -E "error|failed" "$W/xcodebuild-build.log" | tail -30
+    exit 1
+  }
+
+step "wait for '$SIM' to finish booting"
+xcrun simctl bootstatus "$UDID" -b >/dev/null
 xcrun simctl uninstall "$UDID" "$BUNDLE" 2>/dev/null || true
 
-echo "== fixtures and relay on https://localhost:$PORT"
-start_relay
+step "fixtures and relay on https://localhost:$PORT"
+RELAY_PID=$(start_relay "$W" "$PORT")
 
 # The folder a person would pick in Files: the client config and the files it names. No client
 # key: the provider creates one in the app's container on first run.
@@ -60,7 +77,7 @@ assert n == 1, "approver-a.toml: trusted_clients entry not found"
 open(path, "w").write(s)
 ' "$W/approver-a.toml" "$W/pairing-code"
 
-echo "== test approver (starts once the app shows the pairing code; approves it and the signature)"
+step "test approver (starts once the app shows the pairing code; approves it and the signature)"
 (
   i=0
   until [ -s "$W/pairing-code" ]; do
@@ -72,17 +89,17 @@ echo "== test approver (starts once the app shows the pairing code; approves it 
 ) >"$W/approver.log" 2>&1 &
 APPROVER_PID=$!
 
-echo "== UI test on '$SIM'"
+step "UI test on '$SIM'"
 TEST_RUNNER_SAMPLE_SIGNER_IMPORT="$W/import" \
 TEST_RUNNER_SAMPLE_SIGNER_CODE_FILE="$W/pairing-code" \
 xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme SampleSigner \
   -destination "$DEST" \
   -only-testing:SampleSignerUITests \
-  test >"$W/xcodebuild.log" 2>&1 || {
+  test-without-building >"$W/xcodebuild.log" 2>&1 || {
     grep -E "error|failed|XCTAssert|relay-pkcs11" "$W/xcodebuild.log" | tail -40
     echo "--- approver"; tail -20 "$W/approver.log"; echo "--- relay"; tail -20 "$W/relay.log"
     exit 1
   }
 grep -E "Executed" "$W/xcodebuild.log" | tail -1
 grep -E "pairing code from the app|pairing approved" "$W/approver.log" | cut -c1-200
-echo "provider simulator test passed"
+step "provider simulator test passed"

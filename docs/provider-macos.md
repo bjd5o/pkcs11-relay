@@ -63,13 +63,31 @@ Making the keys visible to every app would need a CryptoTokenKit extension, whic
 
 ## Releasing (maintainer)
 
-1. Tag the release on `main` and let CI build the Linux modules (`provider` job artifacts).
-2. On the Mac, with the Developer ID certificate in the keychain and the `relay-notary` profile saved (`docs/milestone-7.md`, "Signing and notarization"):
+Releases are made by `.github/workflows/release.yml`; the design is in `docs/decisions.md` (2026-12-04). The version in `Cargo.toml` (`[workspace.package]`) must match the tag: `C_GetInfo` reports it. Release only from a green `main`.
+
+1. Tag `main` and push the tag. A pushed tag is final, because mise installs pin to it. A tag with a suffix, such as `v0.7.1-rc.1`, becomes a prerelease.
 
    ```sh
-   CODESIGN_IDENTITY="Developer ID Application: …" deploy/macos/build-provider.sh
-   deploy/macos/notarize.sh dist/librelay_pkcs11-aarch64-apple-darwin.dylib
+   git fetch origin && git tag -a v0.7.1 origin/main -m "pkcs11-relay 0.7.1" && git push origin v0.7.1
    ```
 
-3. Put the CI `.so` files next to those in `dist/`, then `deploy/release/package.sh v0.7.0 dist` and `gh release create v0.7.0 dist/release/v0.7.0/*`.
-4. Check `mise use github:bjd5o/pkcs11-relay@0.7.0` on macOS and Linux.
+2. The workflow builds the Linux modules and puts them on a draft release. With the signing secrets set (below), it also signs, notarizes and adds the macOS archive, publishes, and test-installs the release with mise on macOS and Linux. Nothing else to do.
+3. **Without the signing secrets,** the workflow stops with a warning that the macOS archive is missing. On the Mac, with the Developer ID certificate in the keychain and the `Relay Notary` profile saved (`docs/milestone-7.md`, "Signing and notarization"):
+
+   ```sh
+   CODESIGN_IDENTITY="Developer ID Application: …" deploy/release/macos.sh v0.7.1
+   gh workflow run release.yml -f tag=v0.7.1
+   ```
+
+   The script builds from a clean checkout of the tag, signs, notarizes and uploads to the draft. The manual workflow run builds nothing: it checks the draft and publishes it.
+
+The workflow publishes only when the draft holds exactly the five archives, each with only `lib/` and `LICENSE`, and the macOS dylib is Developer ID signed and notarized; it writes `SHA256SUMS` itself. If it finds two drafts for the tag, it stops and names them: delete the extra one with `gh api -X DELETE repos/bjd5o/pkcs11-relay/releases/<id>` (not `gh release delete <tag>`, which can pick the wrong release). Don't publish a draft by hand: mise's version proxy caches a release for up to 30 minutes, incomplete or not.
+
+### Signing secrets (optional)
+
+Set all five as secrets of the `release` environment (Settings → Environments → `release`), or none. Limiting the environment to tags `v*` and requiring your approval keeps them out of other workflows.
+
+1. **Certificate:** Keychain Access → My Certificates → "Developer ID Application: …" → Export, as a `.p12` with a new password. Then `base64 -i cert.p12 | gh secret set MACOS_CERTIFICATE_P12 --env release`, `gh secret set MACOS_CERTIFICATE_PASSWORD --env release` (it prompts), and delete the `.p12`.
+2. **Notarization key:** App Store Connect → Users and Access → Integrations → Team Keys → generate a key with the Developer role, and download the `.p8` (Apple offers it once). Then `gh secret set APPLE_API_KEY_P8 --env release < AuthKey_<id>.p8`, and set `APPLE_API_KEY_ID` (the key's id) and `APPLE_API_ISSUER_ID` (shown above the key list) the same way.
+
+To go back to signing on the Mac, delete the secrets; revoke the API key in App Store Connect if it might have leaked.

@@ -315,6 +315,26 @@ Decision (Brian): approved as drafted. Details settled in the draft:
 - A local audit post is accepted up to 7 days after its request expired. It isn't accepted for a client with no grant for the key, so those denials aren't logged at the relay.
 - Verifiers from before the new manifest fields reject a manifest that uses them, so everything is updated first.
 
+## 2026-12-04: Release workflow, with signing in CI only when its secrets are set
+
+Context: the v0.7.0 release was done by hand from `docs/provider-macos.md`. An upload timed out, a retry left a second draft, and the release was published from the draft with two of six files; mise's version proxy then cached that incomplete release. Milestone 7 had kept notarization out of CI so the Developer ID key stays off GitHub.
+Decision (Brian): automate the release in `.github/workflows/release.yml`. It signs and notarizes the macOS dylib only when all five signing secrets are set (`MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`); otherwise that step is skipped and done on the Mac with `deploy/release/macos.sh`.
+- One draft release per tag; the release scripts refuse a second draft or a change to a published release.
+- Publishing waits until the draft holds exactly the five archives, each holding only `lib/` and `LICENSE`, and the macOS dylib passes `codesign` (Developer ID, hardened runtime) and `spctl` (notarized). `SHA256SUMS` is written at publish time from the files on the draft.
+- The job that holds the signing secrets has a read-only token and runs in the `release` environment; jobs that write releases see no signing secrets. Actions in the release workflow are pinned by commit.
+- In CI, notarization uses an App Store Connect API key rather than an app-specific password: it is scoped to the team and revocable on its own.
+- After publishing, the workflow installs the release with mise (macOS and Linux, bypassing mise's version proxy) and the flake.
+- A tag `vX.Y.Z-pre` (e.g. `v0.7.1-rc.1`) is published as a prerelease, for trying the workflow without a real release.
+
+## 2026-12-05: Build caches in CI: crane for the flake, kept Docker cache mounts
+
+Context: with the macOS jobs warm, `integration` (about 10 min) and the flake checks (4 to 5.5 min) set CI's length, almost all of it compiling the same dependencies on every run. The goal is a full run in under 5 minutes without dropping tests.
+Decision (Brian approved both): 
+- The flake builds with crane instead of `rustPlatform.buildRustPackage`: `buildDepsOnly` compiles the dependencies in a derivation that changes only with `Cargo.lock`, the `Cargo.toml` files or the toolchain, and `buildPackage` builds the provider on top. The package's files, install name, deployment target, linked libraries and exported symbols are unchanged; it passes `tests/macos-gate.sh`.
+- CI keeps crane's dependency build and the vendored crate sources between runs: `main` exports them with `nix-store --export` (about 400 MB uncompressed) into `actions/cache`, and later runs import them as root. We didn't use `nix-community/cache-nix-action`, which caches all of `/nix` (several GB per OS against the repository's 10 GB cache limit) and doesn't list Flox's installer as compatible.
+- `integration` keeps the image builds' BuildKit cache mounts (cargo's registry and target directories) between runs with `.github/ci-cache-mounts.sh`, two throwaway `docker buildx build` runs that copy them in and out of an `actions/cache` directory. We didn't use `reproducible-containers/buildkit-cache-dance`, which does the same in a post step that only the combined `actions/cache` can follow. The Dockerfiles change only in naming the registry mount (`id=cargo-registry`).
+- Both caches are saved from `main` only, like rust-cache. Neither changes what is built or tested: a cache miss only makes the run slower.
+
 ## 2026-12-06: End-to-end post-quantum cryptography
 
 Context: Brian asked to move the Secure Enclave keys to post-quantum algorithms, then to cover the whole chain. ML-KEM can't sign, so the Enclave keys use ML-DSA. The plan is `docs/pqc-plan.md`.
@@ -417,4 +437,13 @@ Decision (taken in step 4, following the plan and "Accept both, prefer P-384"):
 - One keychain item per key holds both blobs as JSON, so the halves are written and deleted together. The account names are unchanged.
 - An item from before dual keys is not migrated: loading fails with "reset the app and enroll again" (Brian: no existing installs to protect).
 - The app targets iOS and macOS 26 (was 17 and 14), and `build-xcframework.sh` builds RelayFFI for 26.
+
+## 2026-12-09: Main's CI and release workflow without the flake, on macOS 26
+
+Context: merging `main` into the post-quantum branch brought the faster CI (parallel jobs, the `changes` filter, rust-cache) and the release workflow (2026-12-04, 2026-12-05), which read Rust from `mise.toml` and build and install the flake. Both are gone here (2026-12-07).
+Decision (Brian: "Merge main"):
+- Every workflow and `deploy/release/macos.sh` read Rust from `RUSTUP_TOOLCHAIN` in the Flox manifest.
+- The `flake-macos` and `flake-linux` jobs, the `flake` output of `.github/ci-changes.sh` and the release's `install-flake` job are removed, with crane's cache. The Docker cache mounts stay.
+- The macOS jobs that build or load the provider or the apps run on `macos-26`: `apple-e2e`, `apple-provider`, `apple-device`, `provider-macos`, the release's macOS build and its mise install check. Publishing only checks signatures and stays on `macos-15`.
+- Changes under `.flox/` now run the apple jobs, since their Rust version comes from there.
 

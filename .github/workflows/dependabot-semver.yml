@@ -1,0 +1,60 @@
+name: dependabot-semver
+# Dependabot sorts upgrades into major and minor/patch PRs by the version number alone, but for
+# a version below 1.0 Cargo treats the first non-zero part as the major one: 0.7 -> 0.8 (and
+# 0.0.3 -> 0.0.4) can break the API. For each such upgrade outside the major PR, this marks the
+# package's row in the description's table (Dependabot draws one for 5 or more updates) and its
+# "Updates `x` from a to b" line with a warning, and unmarks rows that no longer need it.
+#
+# pull_request, not pull_request_target (which GitHub blocks by default in public repositories):
+# a Dependabot-triggered run's token is read-only unless the workflow asks for more, and this job
+# asks for pull-requests: write, as GitHub's own Dependabot examples do. It runs only on
+# Dependabot's PRs, never checks out or runs anything from the PR, and edits only the
+# description, using Dependabot's metadata from the API.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+permissions:
+  contents: read
+jobs:
+  warn:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      - name: mark breaking 0.x upgrades in the description
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPS: ${{ steps.meta.outputs.updated-dependencies-json }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .body >"$RUNNER_TEMP/body"
+          python3 -I - "$RUNNER_TEMP/body" "$RUNNER_TEMP/new" <<'EOF'
+          import json, os, re, sys
+          MARK = " ⚠️ **Prerelease Upgrade**"
+
+          def key(v):  # Cargo's compatibility key: 1.4.2 -> (1,), 0.7.3 -> (0, 7), 0.0.3 -> (0, 0, 3)
+              p = [int(x) if x.isdigit() else 0 for x in v.split("-")[0].split(".")] + [0, 0]
+              return (p[0],) if p[0] else (0, p[1]) if p[1] else (0, 0, p[2])
+
+          flagged = [d for d in json.loads(os.environ["DEPS"] or "[]")
+                     if d.get("updateType") != "version-update:semver-major"
+                     and d.get("prevVersion") and d.get("newVersion")
+                     and key(d["prevVersion"]) != key(d["newVersion"])]
+          body = open(sys.argv[1]).read().replace(MARK, "")  # start from Dependabot's text
+          for d in flagged:
+              n, a, b = (re.escape(d[k]) for k in ("dependencyName", "prevVersion", "newVersion"))
+              # Table row: | [name](url) | `a` | `b` |   (or a bare name without a link)
+              body = re.sub(rf"(?m)^(\| (?:\[{n}\]\([^)]*\)|{n}) \| `{a}` \| `{b}`) \|$",
+                            lambda m: m.group(1) + MARK + " |", body)
+              # Per-package line: Updates `name` from a to b
+              body = re.sub(rf"(?m)^(Updates `{n}` from {a} to {b})(?=\s|$)",
+                            lambda m: m.group(1) + MARK, body)
+              print(f"{d['dependencyName']} {d['prevVersion']} -> {d['newVersion']}")
+          open(sys.argv[2], "w").write(body)
+          EOF
+          if cmp -s "$RUNNER_TEMP/body" "$RUNNER_TEMP/new"; then echo "description unchanged"; exit 0; fi
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$PR" -F "body=@$RUNNER_TEMP/new" --silent
+          echo "description updated"

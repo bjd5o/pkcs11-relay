@@ -6,7 +6,7 @@ FROM rust:1.95.0-alpine AS build
 RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,id=cargo-registry,sharing=locked \
     --mount=type=cache,target=/src/target,id=relay-musl-target \
     cargo build --release --locked -p relay-server \
  && cp target/release/relay-server /relay-server \

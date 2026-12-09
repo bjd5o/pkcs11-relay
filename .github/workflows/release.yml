@@ -1,0 +1,202 @@
+name: release
+# Releases the provider (docs/provider-macos.md, "Releasing"). Pushing a tag vX.Y.Z (or
+# vX.Y.Z-pre, published as a prerelease) builds the Linux modules, signs and notarizes the macOS
+# dylib if the signing secrets are set, puts the archives on one draft release, and publishes it
+# once every archive is there and checked. Without the secrets the draft waits for the macOS
+# archive from deploy/release/macos.sh on Brian's Mac; then run this workflow by hand:
+#   gh workflow run release.yml -f tag=vX.Y.Z
+# That run only checks and publishes; it builds nothing.
+#
+# Signing secrets, all five or none (in the `release` environment):
+#   MACOS_CERTIFICATE_P12       base64 of the Developer ID Application certificate and key (.p12)
+#   MACOS_CERTIFICATE_PASSWORD  the .p12's password
+#   APPLE_API_KEY_P8            the App Store Connect API key (.p8 contents), role Developer
+#   APPLE_API_KEY_ID            its key id
+#   APPLE_API_ISSUER_ID         its issuer id
+# Third-party actions in the jobs that see secrets or can write releases are pinned by commit.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to check and publish, e.g. v0.7.1"
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - id: tag
+        run: deploy/release/gh-release.sh check-tag "$TAG"
+
+  linux:
+    needs: check
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/provider-linux.yml
+
+  macos:
+    needs: check
+    if: github.event_name == 'push'
+    # macOS 26: the dylib targets it (Enclave ML-DSA-87) and needs its SDK.
+    runs-on: macos-26
+    environment: release
+    outputs:
+      signed: ${{ steps.package.outputs.signed }}
+    env:
+      HAS_SIGNING: ${{ secrets.MACOS_CERTIFICATE_P12 != '' && secrets.MACOS_CERTIFICATE_PASSWORD != '' && secrets.APPLE_API_KEY_P8 != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' }}
+    steps:
+      - if: env.HAS_SIGNING != 'true'
+        run: echo "::notice::No signing secrets; the macOS archive comes from deploy/release/macos.sh $TAG on the Mac."
+      - if: env.HAS_SIGNING == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - if: env.HAS_SIGNING == 'true'
+        run: |
+          RUST=$(sed -n 's/^RUSTUP_TOOLCHAIN = "\([^"]*\)"$/\1/p' .flox/env/manifest.toml)
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - name: import the Developer ID certificate into a temporary keychain
+        if: env.HAS_SIGNING == 'true'
+        env:
+          P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          kc="$RUNNER_TEMP/release.keychain-db"
+          kc_pw=$(openssl rand -hex 24)
+          printf '%s' "$P12" | base64 --decode >"$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kc_pw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kc_pw" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kc_pw" "$kc" >/dev/null
+          # Search the new keychain first, keeping the existing ones (paths may hold spaces).
+          kcs=("$kc")
+          while IFS= read -r k; do k=${k#*\"}; kcs+=("${k%\"}"); done < <(security list-keychains -d user)
+          security list-keychains -d user -s "${kcs[@]}"
+          id=$(security find-identity -v -p codesigning "$kc" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -n1)
+          [ -n "$id" ] || { echo "no Developer ID Application identity in MACOS_CERTIFICATE_P12"; exit 1; }
+          echo "CODESIGN_IDENTITY=$id" >>"$GITHUB_ENV"
+      - if: env.HAS_SIGNING == 'true'
+        run: deploy/macos/build-provider.sh
+      - name: notarize
+        if: env.HAS_SIGNING == 'true'
+        env:
+          API_KEY: ${{ secrets.APPLE_API_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          export NOTARY_KEY="$RUNNER_TEMP/notary.p8"
+          printf '%s\n' "$API_KEY" >"$NOTARY_KEY"
+          trap 'rm -f "$NOTARY_KEY"' EXIT
+          deploy/macos/notarize.sh dist/librelay_pkcs11-aarch64-apple-darwin.dylib
+      - id: package
+        if: env.HAS_SIGNING == 'true'
+        run: |
+          mkdir dist/in
+          cp dist/librelay_pkcs11-aarch64-apple-darwin.dylib dist/in/
+          deploy/release/package.sh "$TAG" dist/in
+          echo "signed=true" >>"$GITHUB_OUTPUT"
+      - if: env.HAS_SIGNING == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos
+          path: dist/release/${{ env.TAG }}/*-aarch64-apple-darwin.tar.gz
+          if-no-files-found: error
+      - name: remove the temporary keychain
+        if: always() && env.HAS_SIGNING == 'true'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" 2>/dev/null || true
+
+  draft:
+    needs: [check, linux, macos]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: librelay_pkcs11-*-*
+          path: dist/in
+          merge-multiple: true
+      - if: needs.macos.outputs.signed == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-macos
+          path: dist/macos
+      - name: package the Linux modules; upload them (and the signed macOS archive, if any)
+        shell: bash
+        run: |
+          deploy/release/package.sh "$TAG" dist/in
+          shopt -s nullglob
+          files=(dist/release/"$TAG"/relay-pkcs11-*.tar.gz dist/macos/*.tar.gz)
+          deploy/release/gh-release.sh draft "$TAG" "${files[@]}"
+
+  publish:
+    needs: [check, draft]
+    # By hand (workflow_dispatch) there is no draft job: it built nothing.
+    if: always() && needs.check.result == 'success' && (needs.draft.result == 'success' || needs.draft.result == 'skipped')
+    runs-on: macos-15
+    permissions:
+      contents: write
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - id: publish
+        run: deploy/release/gh-release.sh publish "$TAG"
+
+  # Installs the published release the ways docs/provider-macos.md describes. mise goes to
+  # GitHub directly: its version proxy caches a release for up to 30 minutes.
+  install-mise:
+    needs: publish
+    if: always() && needs.publish.outputs.published == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    env:
+      MISE_USE_VERSIONS_HOST: "false"
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          install: false
+          cache: false
+      - run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew install opensc; else sudo apt-get update && sudo apt-get install -y opensc; fi
+      - name: install with mise and load the module
+        run: |
+          mise use -g "github:$GITHUB_REPOSITORY@${TAG#v}"
+          dir=$(mise where "github:$GITHUB_REPOSITORY")
+          case "$RUNNER_OS" in macOS) mod="$dir/lib/librelay_pkcs11.dylib" ;; *) mod="$dir/lib/librelay_pkcs11.so" ;; esac
+          test -f "$dir/LICENSE"
+          if [ "$RUNNER_OS" = macOS ]; then
+            spctl -a -t open --context context:primary-signature -v "$mod" 2>&1 | tee /dev/stderr | grep -q 'source=Notarized Developer ID'
+          fi
+          want=$(echo "${TAG#v}" | cut -d. -f1,2 | sed 's/-.*//')
+          RELAY_PKCS11_CONFIG=/nonexistent pkcs11-tool --module "$mod" -I 2>&1 | tee /dev/stderr | grep -q "(ver $want)"
