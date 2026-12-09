@@ -45,6 +45,7 @@ final class SimEndToEnd: XCTestCase {
         XCTAssertTrue(pinField.waitForExistence(timeout: 10))
         pinField.tap()
         pinField.typeText(pin)
+        dismissKeyboard(app)
         app.buttons["enroll"].tap()
         if !element(app, "attestation-valid").waitForExistence(timeout: 60) {
             // Show what the app shows instead (an error, usually).
@@ -68,6 +69,7 @@ final class SimEndToEnd: XCTestCase {
         XCTAssertTrue(pairingPin.waitForExistence(timeout: 10))
         pairingPin.tap()
         pairingPin.typeText(pin)
+        dismissKeyboard(app)
         let approvePairing = app.buttons["approve-pairing"]
         for _ in 0..<3 where !approvePairing.isHittable {
             app.swipeUp()
@@ -88,12 +90,23 @@ final class SimEndToEnd: XCTestCase {
         XCTAssertTrue(pin2.waitForExistence(timeout: 10))
         pin2.tap()
         pin2.typeText(pin)
+        dismissKeyboard(app)
         let approve = app.buttons["approve"]
         for _ in 0..<3 where !approve.isHittable {
             app.swipeUp()
         }
         approve.tap()
         XCTAssertTrue(request.waitForNonExistence(timeout: 60), "approved and gone from the list")
+    }
+
+    // With the software keyboard up (CI's simulators; a Mac's hardware keyboard hides it), the
+    // keyboard's Done bar sits over the button below the PIN field and takes its tap.
+    private func dismissKeyboard(_ app: XCUIApplication) {
+        let done = app.toolbars.buttons["Done"].firstMatch
+        if app.keyboards.count > 0, done.exists {
+            done.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "keyboard dismissed")
+        }
     }
 
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
