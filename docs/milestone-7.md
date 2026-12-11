@@ -74,6 +74,8 @@ Brian approved the change. `docs/spec.md` now names the default paths in its "Co
 
 Brian splits his time between macOS and Linux and doesn't use Homebrew, so the provider ships through tools that work on both: a Nix flake (installed with Flox or Nix) and per-platform GitHub release assets (installed with mise). Both are free and public. Flox's own catalog was considered and dropped: a personal catalog installs only for its owner, and sharing needs a paid Flox organization.
 
+> **Superseded (2026-12-07):** the Nix flake was removed; mise and the release assets are the only distribution path (`docs/decisions.md`). The flake text below is history.
+
 **Nix flake (the main path).**
 - `flake.nix` at the repo root exposes `packages.<system>.relay-pkcs11` for `aarch64-darwin`, `aarch64-linux` and `x86_64-linux` (no Intel Macs). It builds from source with crane (pinned in `flake.lock`) and nixpkgs' rustc, using `Cargo.lock`, in two steps: the dependencies, then the provider (decision 2026-12-05), and installs only `$out/lib/librelay_pkcs11.dylib` (`.so` on Linux).
 - Flox installs it straight from GitHub, pinned to a tag: `flox install github:<owner>/pkcs11-relay/v0.7.0#relay-pkcs11`, or `relay-pkcs11.flake = "github:<owner>/pkcs11-relay/v0.7.0"` under `[install]` in a manifest. The library is then at `$FLOX_ENV/lib/`. Plain Nix users run `nix profile install` or add the flake as an input.

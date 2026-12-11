@@ -18,10 +18,13 @@ fn relay_err(e: impl std::fmt::Display) -> ApproverError {
     ApproverError::Relay(e.to_string())
 }
 
-/// An agent trusting `ca_pem` only (or the public roots without it).
+/// An agent trusting `ca_pem` only (or the public roots without it), offering only
+/// SecP384r1MLKEM1024 (wire-format §8).
 fn agent(ca_pem: Option<&[u8]>, timeout: Duration) -> Result<ureq::Agent> {
-    use ureq::tls::{PemItem, RootCerts, TlsConfig};
-    let mut tls = TlsConfig::builder();
+    use ureq::tls::{PemItem, RootCerts, TlsConfig, TlsProvider};
+    let mut tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(relay_core::tls::provider());
     if let Some(pem) = ca_pem {
         let mut certs = Vec::new();
         for item in ureq::tls::parse_pem(pem) {

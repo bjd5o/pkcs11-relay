@@ -199,7 +199,7 @@ impl ApnsNotifier {
         let claims = b64url(format!(r#"{{"iss":"{}","iat":{now}}}"#, self.team_id).as_bytes());
         let input = format!("{header}.{claims}");
         let sig = self.key.sign(input.as_bytes());
-        let t = format!("{input}.{}", b64url(&sig));
+        let t = format!("{input}.{}", b64url(sig.as_bytes()));
         *cached = Some((t.clone(), now));
         t
     }

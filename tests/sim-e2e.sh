@@ -5,7 +5,7 @@
 # RSA-OAEP decrypt with the PIN; the client checks the plaintext as the provider would.
 #
 #   tests/sim-e2e.sh [simulator name]     (default: an iPhone on the newest runtime the SDK covers)
-# Needs: Xcode, the iOS Rust targets (mise.toml), xcodegen (mise.toml), python3. No YubiKey.
+# Needs: Xcode, the project Flox environment (Rust with the iOS targets, xcodegen), python3. No YubiKey.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -87,6 +87,10 @@ xcodebuild -project apps/apple/RelayApprover.xcodeproj -scheme RelayApprover \
   test-without-building >"$W/xcodebuild.log" 2>&1 || {
     ui_timeline "$W/xcodebuild.log"
     grep -E "error|failed|XCTAssert" "$W/xcodebuild.log" | tail -30
+    # CI uploads these (RELAY_TEST_LOGS) when the job fails.
+    if [ -n "${RELAY_TEST_LOGS:-}" ]; then
+      mkdir -p "$RELAY_TEST_LOGS" && cp "$W"/*.log "$RELAY_TEST_LOGS"/
+    fi
     echo "--- client"; cat "$W/client.log"; echo "--- relay"; tail -20 "$W/relay.log"
     exit 1
   }

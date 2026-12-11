@@ -44,11 +44,11 @@ Use these unless something better turns up while implementing; record any change
 | Signed bytes | `context_string \|\| 0x00 \|\| deterministic_CBOR(map without the signature field)` |
 | Context strings | `relay-pkcs11/request/v1`, `relay-pkcs11/attestation/v1`, `relay-pkcs11/response/v1`, `relay-pkcs11/relay-auth/v1` |
 | `request_hash` | SHA-256 of the request envelope's exact CBOR bytes as sent, including `client_sig` |
-| Signature encodings | ECDSA P-256 as raw `r \|\| s` (64 bytes); Ed25519 as 64 bytes; the algorithm is implied by the key |
-| Client identity key | Ed25519 by default; P-256 accepted |
-| Device key | ECDSA P-256 (Secure Enclave constraint); in the test approver, a software P-256 key |
+| Signature encodings | ECDSA P-256 as raw `r \|\| s` (64 bytes); Ed25519 as 64 bytes; the algorithm is implied by the key. **Superseded 2026-12-07:** client, device, relay-auth and admin-auth keys sign with dual signatures (wire-format §1.4) |
+| Client identity key | Ed25519 by default; P-256 accepted. **Superseded 2026-12-07:** a dual `p384+mldsa87` key (`p256+mldsa87` accepted), in the Secure Enclave where there is one (wire-format §2, `docs/pqc-plan.md`) |
+| Device key | ECDSA P-256 (Secure Enclave constraint); in the test approver, a software P-256 key. **Superseded 2026-12-07:** a dual `p384+mldsa87` key, `p256+mldsa87` where the Enclave refuses P-384 (wire-format §2) |
 | Attest key | ECDSA P-256 in a retired PIV slot (`82`–`95`), touch `always` on real hardware |
-| HPKE for results | RFC 9180 base mode, DHKEM(P-256, HKDF-SHA256) `0x0010`, HKDF-SHA256 `0x0001`, AES-256-GCM `0x0002`; `info = "relay-pkcs11/result/v1" \|\| req_id`; `aad = req_id` |
+| HPKE for results | RFC 9180 base mode, DHKEM(P-256, HKDF-SHA256) `0x0010`, HKDF-SHA256 `0x0001`, AES-256-GCM `0x0002`; `info = "relay-pkcs11/result/v1" \|\| req_id`; `aad = req_id`  **Superseded 2026-12-07:** MLKEM1024-P384 `0x0051`, `info = "relay-pkcs11/result/v2" \|\| req_id` (wire-format §7) |
 | Manifest | JSON file plus a detached OpenPGP signature over the file's exact bytes (`manifest.json.asc`, armored, or `.sig`, binary). Verify the signature before parsing JSON. Reject unknown roles, duplicate fingerprints, `valid_until <= issued_at`, and keys whose `algorithm` does not match their public key |
 | Manifest freshness | Reject `version` lower than the cached copy; equal version with different bytes is an error; reject when `now > valid_until + skew` |
 | Pairing code | Base32 (RFC 4648, no padding) of the first 40 bits of the client key fingerprint, shown as `XXXX-XXXX` |

@@ -8,6 +8,10 @@ publish = false
 cargo-fuzz = true
 
 # Outside the workspace (nightly + sanitizers); versions pinned to match the workspace.
+# Its own workspace root, so Cargo stops here even when this checkout sits inside another
+# workspace (a git worktree under .claude/worktrees).
+[workspace]
+
 [dependencies]
 libfuzzer-sys = "=0.4.13"
 relay-core = { path = "../crates/relay-core", features = ["test-util"] }

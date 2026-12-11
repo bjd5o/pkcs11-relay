@@ -126,6 +126,10 @@ pub fn algorithm_id(alg: Algorithm) -> Result<u8> {
         Algorithm::X25519 => Ok(0xe1),
         // YubiKey firmware 5.7 and later.
         Algorithm::Ed25519 => Ok(0xe0),
+        // A dual key is two PIV keys; no single slot holds one (docs/pqc-plan.md, "Cards").
+        Algorithm::P256MlDsa87 | Algorithm::P384MlDsa87 => Err(PivError::InvalidArgument(
+            "a dual key has no single PIV algorithm".into(),
+        )),
     }
 }
 
@@ -599,7 +603,7 @@ pub fn sign_attestation(
 ) -> Result<AttestationStatement> {
     let digest = Sha256::digest(statement.to_be_signed());
     let sig = sign_ecdsa_p256(t, slot, &digest)?;
-    Ok(statement.with_signature(sig))
+    Ok(statement.with_signature(sig.into()))
 }
 
 /// Sign a client grant with the attest key in `slot` (wire-format §12.1), like an attestation.
@@ -610,7 +614,7 @@ pub fn sign_grant(
 ) -> Result<crate::grant::ClientGrant> {
     let digest = Sha256::digest(grant.to_be_signed());
     let sig = sign_ecdsa_p256(t, slot, &digest)?;
-    Ok(grant.with_signature(sig))
+    Ok(grant.with_signature(sig.into()))
 }
 
 /// Sign a client revocation with the attest key in `slot` (wire-format §12.3).
@@ -621,7 +625,7 @@ pub fn sign_revocation(
 ) -> Result<crate::grant::ClientRevocation> {
     let digest = Sha256::digest(revocation.to_be_signed());
     let sig = sign_ecdsa_p256(t, slot, &digest)?;
-    Ok(revocation.with_signature(sig))
+    Ok(revocation.with_signature(sig.into()))
 }
 
 #[cfg(test)]

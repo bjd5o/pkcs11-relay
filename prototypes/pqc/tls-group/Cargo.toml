@@ -1,0 +1,13 @@
+# Prototype 0(c) of docs/pqc-plan.md: a SecP384r1MLKEM1024 (RFC 10024) key-exchange group for
+# rustls, tested against OpenSSL. Not part of the workspace.
+[package]
+name = "pqc-tls-group"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pki-types = { version = "=1.16.0", features = ["std"] }

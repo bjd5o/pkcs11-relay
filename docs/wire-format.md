@@ -1,6 +1,6 @@
 # Wire format, v1
 
-Status: **reviewed by Brian, 2026-11-15**; §10 (relay API bodies) added in milestone 2. Written from `docs/spec.md` ("Keys and messages") and the defaults table in `docs/milestones-1-4.md`. Where this document goes beyond either, the change is listed under "Departures from the spec" at the end with its `docs/decisions.md` entry; anything still marked **[proposal]** is awaiting review.
+Status: **reviewed by Brian, 2026-11-15**; §10 (relay API bodies) added in milestone 2; post-quantum changes (dual keys and signatures, hybrid sealing, hybrid TLS) added 2026-12-07 from `docs/pqc-plan.md` (departure 6). Written from `docs/spec.md` ("Keys and messages") and the defaults table in `docs/milestones-1-4.md`. Where this document goes beyond either, the change is listed under "Departures from the spec" at the end with its `docs/decisions.md` entry; anything still marked **[proposal]** is awaiting review.
 
 `relay-core` is the only implementation. Golden vectors for every message live in `crates/relay-core/tests/vectors/`; if this document and the vectors disagree, that is a bug in one of them, and the fix is recorded in `docs/decisions.md`.
 
@@ -67,6 +67,14 @@ The key's type decides the algorithm, and no message carries an algorithm field.
 |---|---|---|
 | Ed25519 | Ed25519 (RFC 8032) over `signed_bytes`. Verified with `verify_strict`. | 64 |
 | P-256 | ECDSA with SHA-256 over `signed_bytes`. | 64: `r ‖ s`, each 32 bytes big-endian, left-padded with zeros |
+| P-384 | ECDSA with SHA-384 over `signed_bytes`. Only as the classical half of a dual key. | 96: `r ‖ s`, each 48 bytes |
+| ML-DSA-87 | FIPS 204 ML-DSA-87, pure (no prehash), empty context string, hedged signing, over `signed_bytes`. Only as the second half of a dual key. | 4 627 |
+| `p384+mldsa87` (dual) | The P-384 signature followed by the ML-DSA-87 signature, both over the same `signed_bytes`. | 96 + 4 627 = 4 723 |
+| `p256+mldsa87` (dual) | The P-256 signature followed by the ML-DSA-87 signature, both over the same `signed_bytes`. | 64 + 4 627 = 4 691 |
+
+**Dual signatures.** Both halves must verify, each with its own standard algorithm; there is no combiner. A verifier never accepts one half alone for a dual key, and a signature must have exactly the length its signer's shape gives, so a `p256+mldsa87` signature never verifies under a `p384+mldsa87` key or the reverse. Signers check both halves before sending (`relay_core::signing::sign_checked`). Fields below that hold a signature say "per §1.4": their length follows the signer's key.
+
+**Warning: the P-256 fallback.** The classical half only matters if ML-DSA-87 is broken while no quantum computer exists. Then a `p256+mldsa87` key rests on P-256 (about 128-bit security), below the 192 bits of the P-384 used in sealing and TLS. New keys are `p384+mldsa87` wherever the platform can make one; P-256 stays only as the fallback for a Secure Enclave that refuses P-384, which Apple documents as its only curve (`docs/pqc-plan.md`, "Warning: the P-256 fallback").
 
 ECDSA signers may produce high-S values (the Secure Enclave does), and verifiers accept both. No identifier in this protocol is derived from a signature, so malleability does not matter.
 
@@ -81,12 +89,16 @@ Only one SPKI encoding is accepted per key, so every key has exactly one fingerp
 | Algorithm name | SPKI | Used for |
 |---|---|---|
 | `rsa-2048`, `rsa-4096` | `rsaEncryption` (1.2.840.113549.1.1.1) with NULL parameters; modulus exactly 2048 or 4096 bits; public exponent 65537 **[proposal: reject other exponents]** | `sign`, `auth`, `encrypt` |
-| `p256` | `id-ecPublicKey` with namedCurve `prime256v1`; **uncompressed** point (65 bytes, leading `0x04`) | `sign`, `auth`, `attest`, device keys, reply keys |
+| `p256` | `id-ecPublicKey` with namedCurve `prime256v1`; **uncompressed** point (65 bytes, leading `0x04`) | `sign`, `auth`, `attest`, `encrypt` |
 | `p384` | `id-ecPublicKey` with namedCurve `secp384r1`; uncompressed point (97 bytes) | `sign`, `auth`, `encrypt` |
 | `x25519` | `id-X25519` (1.3.101.110), no parameters, 32-byte key | `encrypt` |
-| `ed25519` | `id-Ed25519` (1.3.101.112), no parameters | `sign`, `auth`, client identity keys |
+| `ed25519` | `id-Ed25519` (1.3.101.112), no parameters | `sign`, `auth` |
+| `p384+mldsa87` | the `p384` SPKI (120 bytes) followed by the ML-DSA-87 SPKI (`id-ml-dsa-87`, 2.16.840.1.101.3.4.3.19, absent parameters, 2 592-byte key; 2 614 bytes), 2 734 bytes in all | client identity, device, relay-auth and admin-auth keys (preferred) |
+| `p256+mldsa87` | the `p256` SPKI (91 bytes) followed by the ML-DSA-87 SPKI, 2 705 bytes in all | the same keys, where the platform can't make P-384 |
 
 Any other SPKI form is rejected when parsed: compressed points, explicit curve parameters, RSA-PSS OIDs, or trailing bytes.
+
+**Dual keys.** A dual key is the plain concatenation of two canonical SPKIs; both parts have fixed lengths, so the encoding's total length picks the shape and the split is unambiguous, and the parsed classical half must match it. Its fingerprint is SHA-256 over the whole concatenation, so it can't collide with a single key's. Client identity, device, relay-auth and admin-auth keys **must** be dual; a single key in any of those places is rejected (`relay_core::keys::require_dual`). Dual keys never hold a hardware role.
 
 Roles each algorithm may take:
 
@@ -95,9 +107,9 @@ Roles each algorithm may take:
 | `sign` | `rsa-2048`, `rsa-4096`, `p256`, `p384`, `ed25519` |
 | `auth` | `rsa-2048`, `rsa-4096`, `p256`, `p384`, `ed25519` |
 | `encrypt` | `rsa-2048`, `rsa-4096` (OAEP decrypt); `p256`, `p384`, `x25519` (ECDH) |
-| `attest` | `p256` |
+| `attest` | `p256` (a dual `attest` key, pairing a PIV P-256 slot with an ML-DSA-87 slot, waits for cards that support ML-DSA: `docs/pqc-plan.md`, "Cards") |
 
-Worked example: the P-256 device key from §5's example has this SPKI (91 bytes)
+Worked example (a single P-256 key, from before device keys became dual; §5's example still uses it): this SPKI (91 bytes)
 
 ```
 3059301306072a8648ce3d020106082a8648ce3d030107034200048b9432b61c9144081b2eff864829ab0440cbe555b62ada198b8131e4e8fcf1f4226fbd788f8a53a858048fc0751d0e773303972e8a645718d4a3055383456528
@@ -113,8 +125,8 @@ and fingerprint `sha256:d2d3e0fc4b057ee2319854654ec5747eb63a3395343c3d9010afaddb
 | `sign` | P-256 | `CKM_ECDSA_SHA256` | `sign` | full message, 1–32 768 bytes | `r ‖ s`, 64 bytes |
 | `sign` | P-384 | `CKM_ECDSA_SHA384` | `sign` | full message, 1–32 768 bytes | `r ‖ s`, 96 bytes |
 | `sign`, `auth` | Ed25519 | `CKM_EDDSA` (pure Ed25519; no prehash, no context) | `sign` | full message, 1–32 768 bytes | 64-byte signature |
-| `auth` | RSA | `CKM_RSA_PKCS` | `sign` | caller's data as given to `C_Sign` (normally a DigestInfo), 1 to *k*−11 bytes | PKCS#1 v1.5 signature, modulus length |
-| `auth` | P-256, P-384 | `CKM_ECDSA` | `sign` | digest as given to `C_Sign`, 1–64 bytes (truncated or left-padded to the field size) | `r ‖ s`, 64 or 96 bytes |
+| `auth`; `sign` with `accepts_digest` | RSA | `CKM_RSA_PKCS` | `sign` | caller's data as given to `C_Sign` (normally a DigestInfo; for a `sign` key it must be a SHA-256, SHA-384 or SHA-512 DigestInfo), 1 to *k*−11 bytes | PKCS#1 v1.5 signature, modulus length |
+| `auth`; `sign` with `accepts_digest` | P-256, P-384 | `CKM_ECDSA` | `sign` | digest as given to `C_Sign`, 1–64 bytes (truncated or left-padded to the field size) | `r ‖ s`, 64 or 96 bytes |
 | `encrypt` | RSA | `CKM_RSA_PKCS_OAEP` | `decrypt` | ciphertext, exactly *k* bytes | plaintext |
 | `encrypt` | P-256, P-384, X25519 | `CKM_ECDH1_DERIVE` | `derive` | the peer public key: an uncompressed point (65 or 97 bytes) or the 32-byte X25519 key, checked to be on the curve | the derived key, `out_len` bytes: `CKD_NULL` keeps the leading bytes of the shared secret; `CKD_SHA256_KDF` is ANSI X9.63 with SHA-256 over the secret and `shared_data`. An all-zero shared secret is refused |
 
@@ -122,7 +134,7 @@ The approver runs the card's ECDH (PIV `GENERAL AUTHENTICATE`, tag `85`) and the
 
 *k* is the modulus length in bytes. Multi-part signing (`C_SignUpdate`) buffers locally and sends the concatenated message once. A message over 32 768 bytes is refused locally with `CKR_DATA_LEN_RANGE` **[proposal: the limit keeps the request inside the relay's 64 KiB body cap]**.
 
-For the MVP, OAEP takes only `hash = "sha256"` and `mgf = "mgf1-sha256"`. Any other combination, or a label over 256 bytes, is refused locally with `CKR_MECHANISM_PARAM_INVALID`. A mechanism outside the key's row is refused with `CKR_MECHANISM_INVALID`, and an `op` outside the key's role with `CKR_KEY_FUNCTION_NOT_PERMITTED` (Failure handling table). The approver repeats every one of these checks against its own copy of the manifest.
+For the MVP, OAEP takes only `hash = "sha256"` and `mgf = "mgf1-sha256"`. Any other combination, or a label over 256 bytes, is refused locally with `CKR_MECHANISM_PARAM_INVALID`. A mechanism outside the key's row is refused with `CKR_MECHANISM_INVALID`, and an `op` outside the key's role with `CKR_KEY_FUNCTION_NOT_PERMITTED` (Failure handling table). The approver repeats every one of these checks against its own copy of the manifest: a digest mechanism on a `sign` key without `accepts_digest` (§9.2) is a signed denial with reason `policy`.
 
 ## 4. Request envelope
 
@@ -137,8 +149,8 @@ Built and signed by the provider. CBOR map, context string `relay-pkcs11/request
 | `context` | map | §4.1 |
 | `client_id` | tstr | §1.1 |
 | `mechanism` | map | §4.2 |
-| `reply_pub` | bstr | HPKE public key for this request: uncompressed P-256 point, 65 bytes (raw `SerializePublicKey`, **not** SPKI) |
-| `client_sig` | bstr | 64 bytes, §1.4 |
+| `reply_pub` | bstr | HPKE public key for this request (§7): the ML-KEM-1024 encapsulation key (1 568 bytes) followed by an uncompressed P-384 point (97 bytes), 1 665 bytes (raw `SerializePublicKey`, **not** SPKI) |
+| `client_sig` | bstr | per §1.4 (the client identity key is dual) |
 | `created_at` | uint | Unix seconds |
 | `expires_at` | uint | `created_at < expires_at <= created_at + 120` (the relay's max TTL) |
 | `key_fingerprint` | tstr | the hardware key to use |
@@ -182,8 +194,8 @@ All three of `mgf`, `hash` and `label` are present for `CKM_RSA_PKCS_OAEP` and a
   "context": {"host": "pi5.tailnet", "purpose": "OpenBao unseal on pi5", "consumer": "bao"},
   "client_id": "openbao-pi5",
   "mechanism": {"mgf": "mgf1-sha256", "hash": "sha256", "name": "CKM_RSA_PKCS_OAEP", "label": h''},
-  "reply_pub": h'04…(65 bytes)',
-  "client_sig": h'…(64 bytes)',
+  "reply_pub": h'…(1665 bytes)',
+  "client_sig": h'…(4723 bytes)',
   "created_at": 1794744000,
   "expires_at": 1794744090,
   "key_fingerprint": "sha256:4f1c…"
@@ -194,7 +206,7 @@ The byte-exact version is the golden vector `request/decrypt-oaep.cbor`. Buildin
 
 ## 5. Attestation statement
 
-Signed by a manifest `attest` key (ECDSA P-256). Context string `relay-pkcs11/attestation/v1`, signature field `sig`. Reused across responses until it expires.
+Signed by a manifest `attest` key (ECDSA P-256; dual once cards support ML-DSA, §2). Context string `relay-pkcs11/attestation/v1`, signature field `sig`. Reused across responses until it expires.
 
 | Key (canonical order) | Type | Rules |
 |---|---|---|
@@ -202,7 +214,7 @@ Signed by a manifest `attest` key (ECDSA P-256). Context string `relay-pkcs11/at
 | `sig` | bstr | 64 bytes, ECDSA P-256 `r ‖ s` |
 | `device_id` | tstr | §1.1 |
 | `not_after` | uint | Unix seconds |
-| `device_key` | bstr | P-256 SPKI of the device key (§2) |
+| `device_key` | bstr | the device key, a dual key (§2) |
 | `not_before` | uint | `not_before < not_after` |
 | `attest_key_fingerprint` | tstr | fingerprint of the signing attest key |
 | `device_key_fingerprint` | tstr | must equal `fingerprint(device_key)`; the decoder rejects a mismatch |
@@ -224,7 +236,7 @@ On a YubiKey the attest key signs a digest: the approver computes `SHA-256(signe
 Keys generated with OpenSSL for this document and signed with `openssl dgst -sha256 -sign`; the signature verifies with `openssl dgst -verify`. This example becomes golden vector `attestation/valid.cbor`.
 
 - attest key fingerprint: `sha256:ea4e871a4792bc891653e2e47e983fee8a0aaca42153951eb89379002574d159`
-- device key: the SPKI in §2
+- device key: the single P-256 SPKI in §2. **Historical:** device keys must now be dual, so a statement with this key is rejected; the example still shows the encoding, and the golden vectors under `attestation/` are the current byte-exact form
 - window: `not_before = 1794700800` (2026-11-15T00:00:00Z), `not_after = 1797292800` (2026-12-15T00:00:00Z)
 
 Diagnostic:
@@ -263,7 +275,7 @@ The full statement is 424 bytes: `a8 6176 01 63736967 5840 13e3…7624 …` (the
 
 ## 6. Response envelope
 
-Signed by the device key (ECDSA P-256). Context string `relay-pkcs11/response/v1`, signature field `device_sig`. Per the spec, `device_sig` covers every field except `attestation`.
+Signed by the device key (dual, §1.4). Context string `relay-pkcs11/response/v1`, signature field `device_sig`. Per the spec, `device_sig` covers every field except `attestation`.
 
 | Key (canonical order) | Type | Rules |
 |---|---|---|
@@ -271,7 +283,7 @@ Signed by the device key (ECDSA P-256). Context string `relay-pkcs11/response/v1
 | `reason` | tstr | only with `denied` or `error`; optional; one of the codes in §6.1; covered by `device_sig` |
 | `req_id` | bstr | 16 bytes; must equal the request's |
 | `status` | tstr | `"approved"`, `"denied"` or `"error"` |
-| `device_sig` | bstr | 64 bytes, ECDSA P-256 `r ‖ s` |
+| `device_sig` | bstr | per §1.4 (4 723 or 4 691 bytes) |
 | `attestation` | bstr | the attestation statement's exact CBOR bytes (§5), wrapped as a byte string so it is verified over the bytes its signer produced; **not** covered by `device_sig` |
 | `request_hash` | bstr | 32 bytes, §4.3 |
 | `responded_at` | uint | Unix seconds; informational and logged, not checked |
@@ -301,11 +313,11 @@ Only after checks 1–4 pass, and only for `approved`: open `sealed_result` (§7
   "v": 1,
   "req_id": h'9f2c4e1a7b3d5f60a1b2c3d4e5f60718',
   "status": "approved",
-  "device_sig": h'…(64 bytes)',
+  "device_sig": h'…(4723 bytes)',
   "attestation": h'a8617601…(424 bytes, §5.2)',
   "request_hash": h'…(32 bytes)',
   "responded_at": 1794744031,
-  "sealed_result": h'04…(65-byte enc)…(ciphertext + 16-byte tag)',
+  "sealed_result": h'…(1665-byte enc)…(ciphertext + 16-byte tag)',
   "device_key_fingerprint": "sha256:d2d3e0fc4b057ee2319854654ec5747eb63a3395343c3d9010afaddb0097f786"
 }
 ```
@@ -318,17 +330,19 @@ RFC 9180, base mode (`mode_base`, no PSK, no sender authentication):
 
 | Parameter | Value |
 |---|---|
-| KEM | DHKEM(P-256, HKDF-SHA256), `0x0010` |
+| KEM | MLKEM1024-P384, `0x0051` (the hybrid KEM of draft-ietf-hpke-pq; ML-KEM-1024 plus DHKEM(P-384)) |
 | KDF | HKDF-SHA256, `0x0001` |
 | AEAD | AES-256-GCM, `0x0002` |
-| `info` | ASCII `relay-pkcs11/result/v1` followed directly by the 16-byte `req_id` (38 bytes; no separator needed, since `req_id` has a fixed length) |
+| `info` | ASCII `relay-pkcs11/result/v2` followed directly by the 16-byte `req_id` (38 bytes; no separator needed, since `req_id` has a fixed length). `v1` was the DHKEM(P-256) suite, `0x0010`, no longer accepted |
 | `aad` | the 16-byte `req_id` |
 | plaintext | the result bytes in the format the PKCS#11 mechanism returns (§3) |
-| `sealed_result` | `enc ‖ ciphertext`: 65-byte encapsulated key (uncompressed point) followed by the AEAD output, which ends with the 16-byte tag. Total = 65 + len(plaintext) + 16. |
+| `sealed_result` | `enc ‖ ciphertext`: the 1 665-byte encapsulated key (the ML-KEM-1024 ciphertext, 1 568 bytes, then an uncompressed P-384 point) followed by the AEAD output, which ends with the 16-byte tag. Total = 1 665 + len(plaintext) + 16. |
 
 Single-shot `Seal` / `Open`, one message per context. The provider generates the reply key pair with `GenerateKeyPair` from the OS CSPRNG for each request, keeps the private key in a `Zeroizing` buffer, and drops it after a successful open, a verification failure or the deadline. Whichever comes first, it never reuses one.
 
 ## 8. Relay HTTP authentication
+
+Transport: TLS 1.3 with the SecP384r1MLKEM1024 key exchange (RFC 10024, codepoint `0x11ED`) and no other group, both ways. The relay refuses a client that doesn't offer it, including TLS 1.2, classical groups, X25519MLKEM768 and pure ML-KEM; the provider and the apps offer nothing else (`relay_core::tls`). The relay's own calls to third parties (APNs, ntfy, keyservers) use the aws-lc-rs defaults.
 
 Every authenticated relay call carries:
 
@@ -337,7 +351,7 @@ Every authenticated relay call carries:
 | `X-Relay-Key` | fingerprint of the signing key (a client identity key, or a device's relay-auth key, §8.4) |
 | `X-Relay-Time` | Unix seconds, ASCII decimal, no leading zeros |
 | `X-Relay-Nonce` | 16 random bytes from the OS CSPRNG, base64 (24 characters) |
-| `X-Relay-Signature` | base64 of the 64-byte signature (§1.4) |
+| `X-Relay-Signature` | base64 of the dual signature (§1.4): 4 723 bytes for `p384+mldsa87`, 4 691 for `p256+mldsa87` |
 
 Signed bytes (`hash(body)` is SHA-256 of the exact body bytes; an empty body hashes to SHA-256 of the empty string):
 
@@ -374,25 +388,25 @@ Envelope bodies (`POST /v1/requests`, `POST /v1/requests/{id}/response`, and the
 
 ### 8.4 Device relay-auth key
 
-A device may authenticate its relay calls with a separate P-256 key instead of its device key. That lets the device key require a biometric for every signature (Secure Enclave `.biometryCurrentSet`) without one for every poll. The device key vouches for the auth key once, at enrollment, by signing these bytes (signature per §1.4):
+A device may authenticate its relay calls with a separate dual key (§2) instead of its device key. That lets the device key require a biometric for every signature (Secure Enclave `.biometryCurrentSet`) without one for every poll. The device key vouches for the auth key once, at enrollment, by signing these bytes (signature per §1.4):
 
 ```
 "relay-pkcs11/auth-key/v1" || 0x00 || device_id || 0x00 || fingerprint(auth_key)
 ```
 
-The registration (`POST /v1/devices`, §10) then carries `auth_key` (base64 SPKI) and `auth_key_sig` (base64, 64 bytes), and is itself signed by the auth key. The relay checks the binding with `relay_core::relay_auth::verify_auth_key_binding` and authenticates that device's later calls with the auth key only. Without `auth_key` the device key authenticates, as before.
+The registration (`POST /v1/devices`, §10) then carries `auth_key` (base64 of the dual key, §2) and `auth_key_sig` (base64, per §1.4), and is itself signed by the auth key. The relay checks the binding with `relay_core::relay_auth::verify_auth_key_binding` and authenticates that device's later calls with the auth key only. Without `auth_key` the device key authenticates, as before.
 
 The auth key carries no trust for clients: responses are still signed by the attested device key, so a copied auth key can poll the device's queue (which the relay sees anyway) but cannot answer a request. This is relay hygiene, like the rest of §8.
 
 ### 8.5 Device admin-auth key
 
-A second P-256 key, generated at enrollment like the relay-auth key, but in the Secure Enclave with access control `.privateKeyUsage` + `.biometryCurrentSet` and accessibility `WhenUnlockedThisDeviceOnly`. The device key vouches for it once, over:
+A second dual key, generated at enrollment like the relay-auth key, but in the Secure Enclave with access control `.privateKeyUsage` + `.biometryCurrentSet` and accessibility `WhenUnlockedThisDeviceOnly`. The device key vouches for it once, over:
 
 ```
 "relay-pkcs11/admin-auth-key/v1" || 0x00 || device_id || 0x00 || fingerprint(admin_key)
 ```
 
-The registration (`POST /v1/devices`, §10) carries `admin_key` (base64 SPKI) and `admin_key_sig` (base64, 64 bytes). The relay checks the binding with `relay_core::relay_auth::verify_admin_key_binding` and stores the key. The calls marked "admin key" in §10 must carry §8 headers signed by this key, and are refused with 403 `AdminKeyRequired` otherwise. Every other device call is refused if signed with it.
+The registration (`POST /v1/devices`, §10) carries `admin_key` (base64 of the dual key) and `admin_key_sig` (base64, per §1.4). The relay checks the binding with `relay_core::relay_auth::verify_admin_key_binding` and stores the key. The calls marked "admin key" in §10 must carry §8 headers signed by this key, and are refused with 403 `AdminKeyRequired` otherwise. Every other device call is refused if signed with it.
 
 The app evaluates one `LAContext` when a Clients or Approvers screen opens and passes it to each admin-key signature (`kSecUseAuthenticationContext`). It invalidates the context after 3 600 s or when the app moves to the background, whichever comes first. During an approval, the approval's own context signs any grant post the approval makes. The time limit is enforced by the app: the Secure Enclave checks only that a biometric happened in that context.
 
@@ -409,7 +423,8 @@ The signature is checked **before** any JSON parsing. Rules for it:
 
 - exactly one signature packet, of signature type `0x00` (binary document). `gpg --detach-sign` produces this. Type `0x01` (canonical text) is rejected, because it signs line-ending-normalised text rather than the exact bytes;
 - made by the configured signer's primary key, or by a subkey that has the signing flag and a valid binding signature from that primary;
-- hash algorithm SHA-256, SHA-384 or SHA-512 (SHA-1 and MD5 are rejected);
+- the signer's primary key, which certifies every subkey, and the key that made the signature are each RSA of at least 3072 bits, ECDSA P-384 or P-521, or Ed448. Curves of 256 bits or fewer (Ed25519, P-256, secp256k1, brainpoolP256r1) and DSA are rejected. A primary key below this floor is refused when the signer is configured; a signing subkey below it never counts;
+- hash algorithm SHA-384 or SHA-512 (SHA-256, SHA-1 and MD5 are rejected);
 - signature creation time not later than `now + skew`;
 - no revocation check, as the spec says. **[proposal]** The signer key's own expiry is also ignored, for the same reason: headless clients cannot learn about a new key anyway, and `valid_until` already bounds staleness.
 
@@ -458,7 +473,11 @@ The signature is checked **before** any JSON parsing. Rules for it:
 | `keys[].token` | string | 1–32 bytes UTF-8 (the `CK_TOKEN_INFO.label` limit); groups keys into slots |
 | `keys[].algorithm` | string | §2; must match `public_key` and be allowed for `role` |
 | `keys[].public_key` | string | base64 DER SPKI (§2); `fingerprint` must equal `fingerprint(public_key)` |
+| `keys[].certificates` | array, optional | Only with role `sign`, `auth` or `encrypt`. 1–4 base64 DER X.509 certificates, each at most 2 KiB DER, no duplicates; the first (the leaf) has a SubjectPublicKeyInfo equal to `public_key` byte for byte. Each must parse. Validity dates, issuers and signatures are not checked here, so an expired certificate doesn't invalidate the manifest. Clients other than the keychain extension ignore it |
+| `keys[].accepts_digest` | bool, optional | Only with role `sign` and an RSA, P-256 or P-384 key. Absent means false (§3) |
 | `keys[].hardware_attestation` | object, optional | `{"format": "yubikey-piv", "chain": [base64 DER, …]}`: 2–4 certificates, leaf first, root excluded, each at most 2 KiB DER; any other `format` is rejected. Verified per §9.4 |
+
+A verifier from before `certificates` and `accepts_digest` rejects a manifest that uses either, as an unknown field: update every provider, approver and relay first.
 
 Parsing is strict: unknown fields, duplicate JSON object keys, non-integer numbers, and integers outside 0–2⁶⁴−1 are all rejected.
 
@@ -523,6 +542,7 @@ These are not signed messages: the relay is untrusted and every field is a hint.
 | `GET /v1/devices` | a registered device (admin key) | → `{"devices": [{"device_id", "device_key", "attestation", "keys": [{"public_key", "token"}], "push_kind", "last_seen"}]}`. `push_kind` only, never a push token or topic. |
 | `POST /v1/devices` | the auth key in the body, or else the device key | `{"device_id", "device_key", "attestation", "keys": [{"public_key", "token"}], "push": {"kind": "none"} \| {"kind": "ntfy", "topic"} \| {"kind": "apns", "token"}, "auth_key"?, "auth_key_sig"?, "admin_key"?, "admin_key_sig"?, "setup_link"?}` → `204`. `setup_link` is required for a device id the relay does not hold (also after revocation) and checked per §11.3, with 400 `SetupLinkInvalid` / `SetupLinkWrongSigner` / `SetupLinkSignatureInvalid` / `SetupLinkExpired` / `SetupLinkWrongDevice` / `SetupLinkUsed` / `SetupLinkRequired`; 400 `BadAuthKey` when the binding (§8.4) does not verify, and 400 `BadAdminKey` for the admin-key binding (§8.5); 403 `DeviceRevoked` when `device_key`'s fingerprint is in the manifest's `revoked_devices`. A device id stays bound to its first key until `relay-server admin devices revoke`. The relay checks that the attestation decodes and names this device and key. When it has a valid manifest it also checks that one of the manifest's `attest` keys signed it (§5.1 steps 1–3, `verify_attestation_signer`; not the window, so an expired device can re-register after renewing), and rejects a failure with 400 `AttestationInvalid`. Clients check it again either way. |
 | (APNs) | the relay | To a device registered with `{"kind": "apns", "token"}`: HTTP/2 POST `/3/device/<token>` with an ES256 provider token (refreshed every 30 minutes), `apns-push-type: alert`, `apns-priority: 10`, `apns-expiration` = now + the relay's max TTL, and the fixed body `{"aps":{"alert":{"title":"Relay Approver","body":"1 pending request"},"sound":"default"}}`. On 410, or 400 `BadDeviceToken` / `DeviceTokenNotForTopic`, the relay forgets that device's token. |
+| `POST /v1/audit/local` | a registered device (relay-auth key) | `{"request", "response"}` (base64 CBOR, §4 and §6) → `204`. The relay checks the request's client signature, that the client is paired, not revoked, and granted the key, and the response's device signature, `request_hash` and `req_id`; the response's device key must be the caller's. `expires_at` may have passed (a queued post) but not by more than 7 days. 400 `LocalAuditInvalid`; 403 `ClientRevoked`, `DeviceRevoked`, `KeyNotApproved`; 409 `DuplicateRequestId` for a `req_id` already pending or logged. Logged as event `local_response`: in full for `op` `sign`, hashes only for `decrypt` and `derive`. Never queued or routed. |
 | `GET /v1/devices/{id}/pending?wait=N` | that device | → `{"requests": [envelope], "grants": [grant], "revocations": [revocation], "pairings": [{"client_id", "public_key", "fingerprint", "host", "code", "received_at"}]}`. `grants` holds the latest stored grant for each client with a request in `requests`; `revocations` holds every live revocation (§12.3). Both are base64 CBOR. |
 | `GET /v1/devices/{id}/ws` | that device (headers on the upgrade) | WebSocket. The relay sends `{"type": "pending"}` when there may be something to fetch. |
 
@@ -561,7 +581,7 @@ The parameters appear in exactly this order, each once (`ca` may be left out), w
 ### 11.2 Signature (`verify_setup_link(link, signer, now, skew)`)
 
 - **Signed bytes:** the link's characters before `&sig=`, as UTF-8. They must start with `poh://setup?v=1&`, which works as the context string: no manifest (JSON) can be mistaken for them, nor they for a manifest.
-- **Signature rules:** those of §9.1: exactly one signature packet, type `0x00`, SHA-256 or stronger, by the signer's primary key or a signing subkey with a valid binding, creation time not after `now + skew`.
+- **Signature rules:** those of §9.1: exactly one signature packet, type `0x00`, SHA-384 or SHA-512, by the signer's primary key or a signing subkey with a valid binding, both above the key floor, creation time not after `now + skew`.
 - **Signer:** `fingerprint(signer) == signer` param.
 - **Time:** `iat − skew <= now <= exp + skew`, else `SetupLinkExpired`.
 - **Link id:** SHA-256 of the signed bytes, hex. It never covers `sig`: some signature schemes allow a second valid signature over the same bytes without the private key, and that must not make a used link new again.
@@ -574,6 +594,7 @@ For a device id it does not hold, in order: §11.1 form (`SetupLinkInvalid`); `s
 
 Over every copy of the signer key seen (the relay's file, keys.openpgp.org):
 
+- **Refused** (an error, so not usable) if the primary key is below the §9.1 key floor. A signing subkey below the floor is ignored, as if it could not sign.
 - **Revoked** if any copy has a key-revocation signature on the primary key that verifies under it, or if the primary key cannot sign and every signing subkey's binding is revoked by a verifying revocation.
 - **Expired** if, taking the newest verifying self-signature across all copies, the primary key's expiry is not after `now`, or if the primary key cannot sign and every signing subkey's newest binding has expired.
 - Otherwise **usable**.
@@ -595,7 +616,7 @@ Signed by a manifest `attest` key (ECDSA P-256), on the card like an attestation
 | `client_id` | tstr | §1.1 |
 | `issued_at` | uint | Unix seconds |
 | `not_after` | uint | must equal `issued_at + window_secs` |
-| `client_key` | bstr | SPKI of the client identity key (§2) |
+| `client_key` | bstr | the client identity key, a dual key (§2) |
 | `approved_by` | tstr | device id of the approving device; display only, not trusted |
 | `window_secs` | uint | 60–31 536 000 |
 | `attest_key_fingerprint` | tstr | fingerprint of the signing attest key |
@@ -622,7 +643,7 @@ Signed by a manifest `attest` key. Context string `relay-pkcs11/client-revocatio
 | `seq` | uint | the highest grant `seq` it cancels |
 | `sig` | bstr | 64 bytes, ECDSA P-256 `r ‖ s` |
 | `issued_at` | uint | Unix seconds |
-| `client_key` | bstr | SPKI of the client identity key |
+| `client_key` | bstr | the client identity key, a dual key (§2) |
 | `attest_key_fingerprint` | tstr | fingerprint of the signing attest key |
 
 `verify_client_revocation(revocation, manifest)`: decode strictly, then verify `sig` with the manifest `attest` key named by `attest_key_fingerprint`; otherwise `RevocationInvalid`. There is no time check. A device keeps a verified revocation for good and refuses every grant for `client_key` with `seq` at or below it.
@@ -631,12 +652,13 @@ A revocation is **live** at the relay until `now` passes `not_after` of the last
 
 ## Departures from the spec
 
-Each departure was approved by Brian on 2026-11-15 and is recorded in `docs/decisions.md`. `docs/spec.md` has not been edited.
+Departures 1–5 were approved by Brian on 2026-11-15 and are recorded in `docs/decisions.md`; `docs/spec.md` was not edited for them. Departure 6 is now also in `docs/spec.md` (2026-12-07, Brian's approval).
 
 1. **Manifest keys carry `public_key`** (§9.2). The manifest is now where the attestation's verifier gets the attest public key (§5.1), and where the provider gets every hardware key's public key. The relay's advertisement only says which manifest keys are reachable.
 2. **Responses carry an optional `reason`** (§6, §6.1), covered by `device_sig`.
 3. **Relay auth carries `X-Relay-Nonce`** (§8), and the relay tracks replays per (key, nonce).
 4. **Check 5 runs after opening the result** (§6.2): checks 1–4, then open, then check 5.
 5. **The pairing code is a four-word diceware phrase** (§10.1), at least 50 bits, instead of the defaults table's 40-bit base32 code.
+6. **Post-quantum cryptography** (`docs/pqc-plan.md`; decisions 2026-12-06 and 2026-12-07, Brian): client identity, device, relay-auth and admin-auth keys are dual `p384+mldsa87` or `p256+mldsa87` keys with dual signatures (§1.4, §2), replacing Ed25519 or P-256 client keys and P-256 device keys; results are sealed with HPKE MLKEM1024-P384 (§7); the relay link is TLS 1.3 with SecP384r1MLKEM1024 only (§8). Attest keys stay P-256 until cards support ML-DSA.
 
-Smaller choices made here, which are recorded in `docs/decisions.md`: RSA exponent 65537 only; uncompressed P-256 points only; OAEP SHA-256/MGF1-SHA256 only; `input` capped at 32 KiB, with `CKR_DATA_LEN_RANGE` beyond that; exactly one OpenPGP signature packet of type `0x00`; SHA-256 or stronger in OpenPGP; signer-key expiry ignored; `responded_at` informational only; the attestation embedded as a byte string; manifest timestamps as integers; strict decoding (unknown fields rejected) everywhere.
+Smaller choices made here, which are recorded in `docs/decisions.md`: RSA exponent 65537 only; uncompressed P-256 points only; OAEP SHA-256/MGF1-SHA256 only; `input` capped at 32 KiB, with `CKR_DATA_LEN_RANGE` beyond that; exactly one OpenPGP signature packet of type `0x00`; SHA-384 or SHA-512 in OpenPGP, with a signer key floor of RSA-3072, ECDSA P-384 or Ed448; signer-key expiry ignored; `responded_at` informational only; the attestation embedded as a byte string; manifest timestamps as integers; strict decoding (unknown fields rejected) everywhere.

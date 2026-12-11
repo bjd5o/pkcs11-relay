@@ -2,7 +2,7 @@
 
 use crate::cbor::{self, Fields, MapBuilder};
 use crate::error::{Error, Result};
-use crate::keys::{Algorithm, Fingerprint, PublicKey, Role};
+use crate::keys::{Fingerprint, PublicKey, Role, Signature};
 use crate::manifest::Manifest;
 
 pub const CONTEXT: &str = "relay-pkcs11/attestation/v1";
@@ -26,9 +26,7 @@ impl UnsignedAttestation {
         attest_key_fingerprint: Fingerprint,
     ) -> Result<Self> {
         check_id(device_id)?;
-        if device_key.algorithm() != Algorithm::P256 {
-            return Err(Error::InvalidKey("device keys must be P-256".into()));
-        }
+        crate::keys::require_dual(&device_key, "device")?;
         if not_before >= not_after {
             return Err(Error::Decode("not_before must be before not_after".into()));
         }
@@ -63,9 +61,9 @@ impl UnsignedAttestation {
         cbor::signed_bytes(CONTEXT, &self.map().encode())
     }
 
-    /// Attach a 64-byte `r || s` signature and encode the statement.
-    pub fn with_signature(self, sig: [u8; 64]) -> AttestationStatement {
-        let bytes = self.map().bytes("sig", &sig).encode();
+    /// Attach a signature and encode the statement.
+    pub fn with_signature(self, sig: Signature) -> AttestationStatement {
+        let bytes = self.map().bytes("sig", sig.as_bytes()).encode();
         AttestationStatement {
             fields: self,
             sig,
@@ -78,7 +76,7 @@ impl UnsignedAttestation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttestationStatement {
     pub fields: UnsignedAttestation,
-    pub sig: [u8; 64],
+    pub sig: Signature,
     bytes: Vec<u8>,
 }
 
@@ -91,7 +89,7 @@ impl AttestationStatement {
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let mut f = Fields::new(cbor::decode_map(bytes)?);
         f.version()?;
-        let sig = f.fixed::<64>("sig")?;
+        let sig = Signature::from_bytes(f.bytes("sig")?)?;
         let device_id = f.text("device_id")?;
         let not_after = f.uint("not_after")?;
         let device_key = PublicKey::from_spki(&f.bytes("device_key")?)?;
@@ -139,7 +137,7 @@ pub(crate) fn verify_signature(bytes: &[u8], manifest: &Manifest) -> Result<Atte
         .filter(|k| k.role == Role::Attest)
         .ok_or(Error::AttestationUnknownSigner)?;
     key.public_key
-        .verify_message(&st.fields.to_be_signed(), &st.sig)
+        .verify_message(&st.fields.to_be_signed(), st.sig.as_bytes())
         .map_err(|_| Error::AttestationInvalid("signature does not verify".into()))?;
     Ok(st)
 }
@@ -222,19 +220,38 @@ pub fn check_id(id: &str) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// The byte-exact example from wire-format §5.2.
-    const WIRE_EXAMPLE: &str = "a861760163736967584013e38ddd96420e845f36e445709f416c9227410d28b5c08fe48fc4b60196fd61c82c595e14d8c90453a94fb0557f32bf171420a70834b7d5ca0bd3e03b997624696465766963655f69646c627269616e2d6970686f6e65696e6f745f61667465721a6b2083006a6465766963655f6b6579585b3059301306072a8648ce3d020106082a8648ce3d030107034200048b9432b61c9144081b2eff864829ab0440cbe555b62ada198b8131e4e8fcf1f4226fbd788f8a53a858048fc0751d0e773303972e8a645718d4a30553834565286a6e6f745f6265666f72651a6af8f600766174746573745f6b65795f66696e6765727072696e7478477368613235363a65613465383731613437393262633839313635336532653437653938336665653861306161636134323135333935316562383933373930303235373464313539766465766963655f6b65795f66696e6765727072696e7478477368613235363a64326433653066633462303537656532333139383534363534656335373437656236336133333935333433633364393031306166616464623030393766373836";
+    /// The byte-exact example from wire-format §5.2 before dual device keys: its P-256 device
+    /// key is now refused.
+    const WIRE_EXAMPLE_P256: &str = "a861760163736967584013e38ddd96420e845f36e445709f416c9227410d28b5c08fe48fc4b60196fd61c82c595e14d8c90453a94fb0557f32bf171420a70834b7d5ca0bd3e03b997624696465766963655f69646c627269616e2d6970686f6e65696e6f745f61667465721a6b2083006a6465766963655f6b6579585b3059301306072a8648ce3d020106082a8648ce3d030107034200048b9432b61c9144081b2eff864829ab0440cbe555b62ada198b8131e4e8fcf1f4226fbd788f8a53a858048fc0751d0e773303972e8a645718d4a30553834565286a6e6f745f6265666f72651a6af8f600766174746573745f6b65795f66696e6765727072696e7478477368613235363a65613465383731613437393262633839313635336532653437653938336665653861306161636134323135333935316562383933373930303235373464313539766465766963655f6b65795f66696e6765727072696e7478477368613235363a64326433653066633462303537656532333139383534363534656335373437656236336133333935333433633364393031306166616464623030393766373836";
 
     #[test]
-    fn decodes_and_reencodes_wire_example() {
-        let bytes = hex::decode(WIRE_EXAMPLE).unwrap();
-        let st = AttestationStatement::decode(&bytes).unwrap();
-        assert_eq!(st.fields.device_id, "brian-iphone");
-        assert_eq!(st.fields.not_before, 1_794_700_800);
-        let again = st.fields.clone().with_signature(st.sig);
-        assert_eq!(again.bytes(), &bytes[..]);
-        // The signed bytes match the annotated hex in wire-format §5.2.
-        assert!(hex::encode(st.fields.to_be_signed())
+    fn refuses_a_p256_device_key() {
+        let bytes = hex::decode(WIRE_EXAMPLE_P256).unwrap();
+        assert!(matches!(
+            AttestationStatement::decode(&bytes),
+            Err(Error::InvalidKey(_))
+        ));
+    }
+
+    #[test]
+    fn dual_device_key_round_trips() {
+        use crate::signing::SoftwareKey;
+        let device = SoftwareKey::generate_dual().public_key();
+        let attest = SoftwareKey::generate_p256();
+        let u = UnsignedAttestation::new(
+            "brian-iphone",
+            device,
+            1_794_700_800,
+            1_797_292_800,
+            attest.public_key().fingerprint().clone(),
+        )
+        .unwrap();
+        let st = u.clone().with_signature(attest.sign(&u.to_be_signed()));
+        let back = AttestationStatement::decode(st.bytes()).unwrap();
+        assert_eq!(back.fields, u);
+        let again = back.fields.clone().with_signature(back.sig.clone());
+        assert_eq!(again.bytes(), st.bytes());
+        assert!(hex::encode(u.to_be_signed())
             .starts_with("72656c61792d706b637331312f6174746573746174696f6e2f763100a7617601"));
     }
 

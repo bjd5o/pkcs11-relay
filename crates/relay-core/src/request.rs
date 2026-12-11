@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use crate::attestation::check_id;
 use crate::cbor::{self, Fields, MapBuilder};
 use crate::error::{Error, Result};
-use crate::keys::{Fingerprint, PublicKey};
+use crate::keys::{Fingerprint, PublicKey, Signature};
 use crate::manifest::{Manifest, ManifestKey};
 use crate::mechanism::{check_operation, Mechanism, Op};
 use crate::seal::{check_reply_pub, REPLY_PUB_LEN};
@@ -128,8 +128,8 @@ impl UnsignedRequest {
         cbor::signed_bytes(CONTEXT, &self.map().encode())
     }
 
-    pub fn with_signature(self, sig: [u8; 64]) -> SignedRequest {
-        let bytes = self.map().bytes("client_sig", &sig).encode();
+    pub fn with_signature(self, sig: Signature) -> SignedRequest {
+        let bytes = self.map().bytes("client_sig", sig.as_bytes()).encode();
         SignedRequest {
             fields: self,
             client_sig: sig,
@@ -142,7 +142,7 @@ impl UnsignedRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedRequest {
     pub fields: UnsignedRequest,
-    pub client_sig: [u8; 64],
+    pub client_sig: Signature,
     bytes: Vec<u8>,
 }
 
@@ -172,7 +172,7 @@ impl SignedRequest {
         let client_id = f.text("client_id")?;
         let mechanism = Mechanism::from_cbor(f.map("mechanism")?)?;
         let reply_pub = f.fixed::<REPLY_PUB_LEN>("reply_pub")?;
-        let client_sig = f.fixed::<64>("client_sig")?;
+        let client_sig = Signature::from_bytes(f.bytes("client_sig")?)?;
         let created_at = f.uint("created_at")?;
         let expires_at = f.uint("expires_at")?;
         let key_fingerprint = Fingerprint::parse(&f.text("key_fingerprint")?)?;
@@ -261,9 +261,11 @@ pub fn verify_request(
     if f.client_id != policy.client_id {
         return Err(Error::RequestSignatureInvalid);
     }
+    crate::keys::require_dual(policy.client_key, "client")
+        .map_err(|_| Error::RequestSignatureInvalid)?;
     policy
         .client_key
-        .verify_message(&f.to_be_signed(), &req.client_sig)
+        .verify_message(&f.to_be_signed(), req.client_sig.as_bytes())
         .map_err(|_| Error::RequestSignatureInvalid)?;
     if f.created_at > now.saturating_add(skew) || now > f.expires_at.saturating_add(skew) {
         return Err(Error::RequestExpired);
@@ -298,8 +300,9 @@ pub fn verify_for_relay(
     if f.client_id != client_id {
         return Err(Error::RequestSignatureInvalid);
     }
+    crate::keys::require_dual(client_key, "client").map_err(|_| Error::RequestSignatureInvalid)?;
     client_key
-        .verify_message(&f.to_be_signed(), &req.client_sig)
+        .verify_message(&f.to_be_signed(), req.client_sig.as_bytes())
         .map_err(|_| Error::RequestSignatureInvalid)?;
     if f.created_at > now.saturating_add(skew) || now > f.expires_at {
         return Err(Error::RequestExpired);

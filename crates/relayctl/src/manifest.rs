@@ -235,7 +235,7 @@ pub fn sign(
                     "--armor",
                     "--detach-sign",
                     "--digest-algo",
-                    "SHA256",
+                    "SHA512",
                     "--local-user",
                     key,
                     "--output",

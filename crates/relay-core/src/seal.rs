@@ -1,21 +1,26 @@
-//! Sealing results to the request's one-time reply key (wire-format §7).
+//! Sealing results to the request's one-time reply key (wire-format §7): HPKE base mode with
+//! the hybrid KEM MLKEM1024-P384 (`0x0051`, draft-ietf-hpke-pq), HKDF-SHA256 and AES-256-GCM.
 
 use hpke::aead::AesGcm256;
 use hpke::kdf::HkdfSha256;
-use hpke::kem::DhP256HkdfSha256;
+use hpke::kem::MlKem1024P384;
 use hpke::{Deserializable, Kem as _, OpModeR, OpModeS, Serializable};
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::signing::rng;
 
-type Kem = DhP256HkdfSha256;
+type Kem = MlKem1024P384;
 
-/// Encapsulated key length for DHKEM(P-256): an uncompressed point.
-pub const ENC_LEN: usize = 65;
-/// Reply public key length (`SerializePublicKey`).
-pub const REPLY_PUB_LEN: usize = 65;
-const INFO_PREFIX: &[u8] = b"relay-pkcs11/result/v1";
+/// Length of an uncompressed P-384 point, the classical part of keys and encapsulations.
+const P384_POINT_LEN: usize = 97;
+/// Encapsulated key length: the ML-KEM-1024 ciphertext (1 568 bytes), then an uncompressed
+/// P-384 point.
+pub const ENC_LEN: usize = 1_665;
+/// Reply public key length (`SerializePublicKey`): the ML-KEM-1024 encapsulation key
+/// (1 568 bytes), then an uncompressed P-384 point.
+pub const REPLY_PUB_LEN: usize = 1_665;
+const INFO_PREFIX: &[u8] = b"relay-pkcs11/result/v2";
 
 fn info(req_id: &[u8; 16]) -> Vec<u8> {
     let mut v = INFO_PREFIX.to_vec();
@@ -23,7 +28,8 @@ fn info(req_id: &[u8; 16]) -> Vec<u8> {
     v
 }
 
-/// A one-time reply key pair. The private key is zeroized on drop (by `p256`) and consumed by
+/// A one-time reply key pair. The private key (a 32-byte seed) is zeroized on drop (by `hpke`)
+/// and consumed by
 /// [`ReplyKey::open`], so it cannot be used twice.
 pub struct ReplyKey {
     sk: <Kem as hpke::Kem>::PrivateKey,
@@ -33,7 +39,7 @@ pub struct ReplyKey {
 impl ReplyKey {
     pub fn generate() -> Self {
         let (sk, pk) = Kem::gen_keypair_with_rng(&mut rng());
-        let pk: [u8; REPLY_PUB_LEN] = pk.to_bytes().as_slice().try_into().expect("65-byte point");
+        let pk: [u8; REPLY_PUB_LEN] = pk.to_bytes().as_slice().try_into().expect("1665-byte key");
         ReplyKey { sk, pk }
     }
 
@@ -52,7 +58,7 @@ impl ReplyKey {
         let sk = <Kem as hpke::Kem>::PrivateKey::from_bytes(sk)
             .map_err(|_| Error::Crypto("bad reply key".into()))?;
         let pk = Kem::sk_to_pk(&sk);
-        let pk: [u8; REPLY_PUB_LEN] = pk.to_bytes().as_slice().try_into().expect("65-byte point");
+        let pk: [u8; REPLY_PUB_LEN] = pk.to_bytes().as_slice().try_into().expect("1665-byte key");
         Ok(ReplyKey { sk, pk })
     }
 
@@ -104,16 +110,17 @@ pub fn seal(reply_pub: &[u8], req_id: &[u8; 16], plaintext: &[u8]) -> Result<Vec
     Ok(out)
 }
 
-/// Validate a reply public key's encoding (an uncompressed P-256 point).
+/// Validate a reply public key's encoding: an ML-KEM-1024 encapsulation key that passes the
+/// FIPS 203 modulus check, then an uncompressed P-384 point on the curve.
 pub(crate) fn check_reply_pub(reply_pub: &[u8]) -> Result<()> {
-    if reply_pub.len() != REPLY_PUB_LEN || reply_pub[0] != 0x04 {
+    if reply_pub.len() != REPLY_PUB_LEN || reply_pub[REPLY_PUB_LEN - P384_POINT_LEN] != 0x04 {
         return Err(Error::Decode(
-            "reply_pub must be an uncompressed P-256 point".into(),
+            "reply_pub must be an MLKEM1024-P384 public key".into(),
         ));
     }
     <Kem as hpke::Kem>::PublicKey::from_bytes(reply_pub)
         .map(|_| ())
-        .map_err(|_| Error::Decode("reply_pub is not a valid P-256 point".into()))
+        .map_err(|_| Error::Decode("reply_pub is not a valid MLKEM1024-P384 public key".into()))
 }
 
 #[cfg(test)]
@@ -134,5 +141,34 @@ mod tests {
             Some(Error::ResultOpenFailed)
         );
         assert_eq!(&*k.open(&id, &sealed).unwrap(), b"secret");
+    }
+
+    #[test]
+    fn kem_is_mlkem1024_p384() {
+        assert_eq!(<Kem as hpke::Kem>::KEM_ID, 0x0051);
+        assert_eq!(ReplyKey::generate().private_bytes().len(), 32);
+    }
+
+    #[test]
+    fn reply_pub_checks() {
+        let pk = ReplyKey::generate().public_bytes();
+        check_reply_pub(&pk).unwrap();
+        assert!(check_reply_pub(&pk[..REPLY_PUB_LEN - 1]).is_err());
+        // A compressed or off-curve P-384 part.
+        let mut bad = pk;
+        bad[REPLY_PUB_LEN - P384_POINT_LEN] = 0x02;
+        assert!(check_reply_pub(&bad).is_err());
+        let mut bad = pk;
+        bad[REPLY_PUB_LEN - 1] ^= 1;
+        assert!(check_reply_pub(&bad).is_err());
+        // An ML-KEM coefficient of 0xfff (at least q = 3329) fails the FIPS 203 modulus check.
+        let mut bad = pk;
+        bad[0] = 0xff;
+        bad[1] |= 0x0f;
+        assert!(check_reply_pub(&bad).is_err());
+        // The old P-256 reply key is refused.
+        let mut old = [0u8; 65];
+        old[0] = 4;
+        assert!(check_reply_pub(&old).is_err());
     }
 }

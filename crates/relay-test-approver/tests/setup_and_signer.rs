@@ -90,7 +90,7 @@ fn setup_links_admit_devices_once_and_a_revoked_signer_stops_service() {
     rt.spawn(async move { relay_server::serve_tls(listener, served, &cert, &key).await });
 
     let ca = std::fs::read(dir.join("relay-ca.pem")).unwrap();
-    let auth: Arc<dyn DeviceSigner> = Arc::new(SoftwareKey::generate_p256());
+    let auth: Arc<dyn DeviceSigner> = Arc::new(SoftwareKey::generate_dual());
     let rc = RelayClient::new(&url, Some(&ca), auth.clone()).unwrap();
     let signer =
         ManifestSigner::from_bytes(&std::fs::read(dir.join("signer.asc")).unwrap()).unwrap();
@@ -126,7 +126,7 @@ fn setup_links_admit_devices_once_and_a_revoked_signer_stops_service() {
     assert_eq!(get("/v1/relay-ca.pem").body, ca);
 
     // An enrolled device.
-    let device: Arc<dyn DeviceSigner> = Arc::new(SoftwareKey::generate_p256());
+    let device: Arc<dyn DeviceSigner> = Arc::new(SoftwareKey::generate_dual());
     let mut card = relay_softcard::SoftCard::load_dir(&dir.join("softcard-a"), PIN).unwrap();
     let engine = Engine::new(
         EngineConfig {

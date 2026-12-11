@@ -46,7 +46,7 @@ RELAY_LISTEN=127.0.0.1:$PORT RELAY_DATA_DIR=$W/relay-data \
   target/debug/relay-server --config "$W/relay.toml" serve >"$W/relay.log" 2>&1 &
 PIDS+=($!)
 i=0
-until curl -fs --cacert "$W/relay-ca.pem" "https://localhost:$PORT/healthz" >/dev/null; do
+until target/debug/relay-server healthcheck --url "https://localhost:$PORT/healthz" --ca "$W/relay-ca.pem" >/dev/null 2>&1; do
   i=$((i + 1)); [ $i -gt 50 ] && { echo "relay did not start"; cat "$W/relay.log"; exit 1; }
   sleep 0.2
 done

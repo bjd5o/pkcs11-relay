@@ -49,7 +49,8 @@ jobs:
   macos:
     needs: check
     if: github.event_name == 'push'
-    runs-on: macos-15
+    # macOS 26: the dylib targets it (Enclave ML-DSA-87) and needs its SDK.
+    runs-on: macos-26
     environment: release
     outputs:
       signed: ${{ steps.package.outputs.signed }}
@@ -64,7 +65,7 @@ jobs:
           ref: refs/tags/${{ env.TAG }}
       - if: env.HAS_SIGNING == 'true'
         run: |
-          RUST=$(sed -n 's/^rust = { version = "\([^"]*\)".*/\1/p' mise.toml)
+          RUST=$(sed -n 's/^RUSTUP_TOOLCHAIN = "\([^"]*\)"$/\1/p' .flox/env/manifest.toml)
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"
       - name: import the Developer ID certificate into a temporary keychain
@@ -176,7 +177,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, ubuntu-24.04]
+        runner: [macos-26, ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
     env:
       MISE_USE_VERSIONS_HOST: "false"
@@ -199,14 +200,3 @@ jobs:
           fi
           want=$(echo "${TAG#v}" | cut -d. -f1,2 | sed 's/-.*//')
           RELAY_PKCS11_CONFIG=/nonexistent pkcs11-tool --module "$mod" -I 2>&1 | tee /dev/stderr | grep -q "(ver $want)"
-
-  install-flake:
-    needs: publish
-    if: always() && needs.publish.outputs.published == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: flox/install-flox-action@5bb9eaaffbeaa699a8251a1ae21ecf4c8e0e37d4 # v2.7.0
-      - run: |
-          out=$(nix --extra-experimental-features 'nix-command flakes' build --no-link --print-out-paths "github:$GITHUB_REPOSITORY/$TAG#relay-pkcs11")
-          test -f "$out/lib/librelay_pkcs11.so"
-          test -f "$out/share/licenses/relay-pkcs11/LICENSE"

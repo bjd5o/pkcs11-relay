@@ -21,8 +21,8 @@ jobs:
       actions: write # cancel the run on failure
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
-      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      # The Rust version is RUSTUP_TOOLCHAIN in the project Flox environment.
+      - run: echo "RUST=$(sed -n 's/^RUSTUP_TOOLCHAIN = \"\([^\"]*\)\"$/\1/p' .flox/env/manifest.toml)" >> "$GITHUB_ENV"
       - run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev
       - run: rustup toolchain install "$RUST" --profile minimal -c rustfmt,clippy && rustup default "$RUST"
       - run: cargo fmt --all -- --check
@@ -42,8 +42,8 @@ jobs:
       actions: write # cancel the run on failure
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
-      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      # The Rust version is RUSTUP_TOOLCHAIN in the project Flox environment.
+      - run: echo "RUST=$(sed -n 's/^RUSTUP_TOOLCHAIN = \"\([^\"]*\)\"$/\1/p' .flox/env/manifest.toml)" >> "$GITHUB_ENV"
       - run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev
       - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
       - run: cargo test --workspace
@@ -63,8 +63,8 @@ jobs:
       actions: write # cancel the run on failure
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
-      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      # The Rust version is RUSTUP_TOOLCHAIN in the project Flox environment.
+      - run: echo "RUST=$(sed -n 's/^RUSTUP_TOOLCHAIN = \"\([^\"]*\)\"$/\1/p' .flox/env/manifest.toml)" >> "$GITHUB_ENV"
       - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
       - run: cargo check --manifest-path fuzz/Cargo.toml
       # Nothing waits for this job, so everything starts at once; if it fails, stop the rest of
@@ -111,7 +111,6 @@ jobs:
     outputs:
       apple: ${{ steps.match.outputs.apple }}
       provider-macos: ${{ steps.match.outputs.provider-macos }}
-      flake: ${{ steps.match.outputs.flake }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,11 +125,11 @@ jobs:
     # software test card (tests/sim-e2e.sh). No YubiKey, no signing.
     needs: changes
     if: needs.changes.outputs.apple == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
-      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      # The Rust version is RUSTUP_TOOLCHAIN in the project Flox environment.
+      - run: echo "RUST=$(sed -n 's/^RUSTUP_TOOLCHAIN = \"\([^\"]*\)\"$/\1/p' .flox/env/manifest.toml)" >> "$GITHUB_ENV"
       - run: |
           rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios-sim
           rustup default "$RUST"
@@ -141,15 +140,24 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: brew install xcodegen
       - run: tests/sim-e2e.sh
+        env:
+          RELAY_TEST_LOGS: ${{ runner.temp }}/sim-e2e-logs
+      # The test's, relay's and client's logs, when the test fails.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: sim-e2e-logs
+          path: ${{ runner.temp }}/sim-e2e-logs
+          if-no-files-found: ignore
   apple-provider:
     # Milestone 7: the provider's sample app signs in the simulator (tests/sim-provider.sh).
     needs: changes
     if: needs.changes.outputs.apple == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
-      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      # The Rust version is RUSTUP_TOOLCHAIN in the project Flox environment.
+      - run: echo "RUST=$(sed -n 's/^RUSTUP_TOOLCHAIN = \"\([^\"]*\)\"$/\1/p' .flox/env/manifest.toml)" >> "$GITHUB_ENV"
       - run: |
           rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios-sim
           rustup default "$RUST"
@@ -165,11 +173,11 @@ jobs:
     # framework. Here rather than in the simulator jobs, which build only the simulator slices.
     needs: changes
     if: needs.changes.outputs.apple == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
-      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      # The Rust version is RUSTUP_TOOLCHAIN in the project Flox environment.
+      - run: echo "RUST=$(sed -n 's/^RUSTUP_TOOLCHAIN = \"\([^\"]*\)\"$/\1/p' .flox/env/manifest.toml)" >> "$GITHUB_ENV"
       - run: |
           rustup toolchain install "$RUST" --profile minimal --target aarch64-apple-ios
           rustup default "$RUST"
@@ -192,14 +200,15 @@ jobs:
           done
   provider-macos:
     # Milestone 7, part A: the Apple silicon dylib and the milestone 3 checks natively on a Mac
-    # (tests/macos-gate.sh) against it. No Intel Macs. Unsigned: release.yml signs.
+    # (tests/macos-gate.sh) against it. No Intel Macs. Unsigned: release.yml signs. macOS 26:
+    # the dylib targets it (Enclave ML-DSA-87) and needs its SDK; the apple jobs likewise.
     needs: changes
     if: needs.changes.outputs.provider-macos == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
-      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      # The Rust version is RUSTUP_TOOLCHAIN in the project Flox environment.
+      - run: echo "RUST=$(sed -n 's/^RUSTUP_TOOLCHAIN = \"\([^\"]*\)\"$/\1/p' .flox/env/manifest.toml)" >> "$GITHUB_ENV"
       - run: |
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"
@@ -216,77 +225,3 @@ jobs:
         with:
           name: librelay_pkcs11-macos
           path: dist/librelay_pkcs11-*.dylib
-  flake-macos:
-    # The flake's aarch64-darwin package and the Rust version check, beside provider-macos.
-    needs: changes
-    if: needs.changes.outputs.flake == 'true'
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: flox/install-flox-action@5bb9eaaffbeaa699a8251a1ae21ecf4c8e0e37d4 # v2.7.0
-      # crane's dependency build and the vendored crate sources (flake.nix) from main's last
-      # run, so Nix compiles only our crates. Imported as root: the store takes unsigned paths
-      # only from a trusted user. Saved by runs on main only.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: nix-deps
-        with:
-          path: ${{ runner.temp }}/nix-deps.nar
-          key: nix-deps-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
-          restore-keys: nix-deps-${{ runner.os }}-
-      - if: steps.nix-deps.outputs.cache-matched-key != ''
-        run: |
-          # shellcheck disable=SC2024 # the runner reads the file; only nix-store needs root
-          sudo "$(command -v nix-store)" --import <"$RUNNER_TEMP/nix-deps.nar" >/dev/null
-      # The runner's Nix doesn't enable flakes by default.
-      - run: nix --extra-experimental-features 'nix-command flakes' flake check
-      - if: github.ref == 'refs/heads/main' && steps.nix-deps.outputs.cache-hit != 'true'
-        run: |
-          pkg=".#relay-pkcs11.passthru"
-          paths=$(nix-store -qR \
-            "$(nix --extra-experimental-features 'nix-command flakes' eval --raw "$pkg.cargoArtifacts")" \
-            "$(nix --extra-experimental-features 'nix-command flakes' eval --raw "$pkg.cargoVendorDir")")
-          # shellcheck disable=SC2086 # one store path per word
-          nix-store --export $paths >"$RUNNER_TEMP/nix-deps.nar"
-          ls -lh "$RUNNER_TEMP/nix-deps.nar"
-      - if: github.ref == 'refs/heads/main' && steps.nix-deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/nix-deps.nar
-          key: ${{ steps.nix-deps.outputs.cache-primary-key }}
-  flake-linux:
-    # The flake's Linux package and the Rust version check (mise.toml = nixpkgs' rustc).
-    needs: changes
-    if: needs.changes.outputs.flake == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: flox/install-flox-action@5bb9eaaffbeaa699a8251a1ae21ecf4c8e0e37d4 # v2.7.0
-      # crane's dependency build and the vendored crate sources (flake.nix) from main's last
-      # run, so Nix compiles only our crates. Imported as root: the store takes unsigned paths
-      # only from a trusted user. Saved by runs on main only.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: nix-deps
-        with:
-          path: ${{ runner.temp }}/nix-deps.nar
-          key: nix-deps-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
-          restore-keys: nix-deps-${{ runner.os }}-
-      - if: steps.nix-deps.outputs.cache-matched-key != ''
-        run: |
-          # shellcheck disable=SC2024 # the runner reads the file; only nix-store needs root
-          sudo "$(command -v nix-store)" --import <"$RUNNER_TEMP/nix-deps.nar" >/dev/null
-      # The runner's Nix doesn't enable flakes by default.
-      - run: nix --extra-experimental-features 'nix-command flakes' flake check
-      - if: github.ref == 'refs/heads/main' && steps.nix-deps.outputs.cache-hit != 'true'
-        run: |
-          pkg=".#relay-pkcs11.passthru"
-          paths=$(nix-store -qR \
-            "$(nix --extra-experimental-features 'nix-command flakes' eval --raw "$pkg.cargoArtifacts")" \
-            "$(nix --extra-experimental-features 'nix-command flakes' eval --raw "$pkg.cargoVendorDir")")
-          # shellcheck disable=SC2086 # one store path per word
-          nix-store --export $paths >"$RUNNER_TEMP/nix-deps.nar"
-          ls -lh "$RUNNER_TEMP/nix-deps.nar"
-      - if: github.ref == 'refs/heads/main' && steps.nix-deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/nix-deps.nar
-          key: ${{ steps.nix-deps.outputs.cache-primary-key }}

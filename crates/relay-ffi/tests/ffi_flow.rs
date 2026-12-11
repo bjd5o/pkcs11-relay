@@ -26,11 +26,14 @@ const PIN: &[u8] = b"123456";
 
 struct EnclaveKey(SoftwareKey);
 impl DeviceKey for EnclaveKey {
-    fn public_key(&self) -> Vec<u8> {
-        self.0.public_key().spki().to_vec()
+    fn classical_public_key(&self) -> Vec<u8> {
+        self.0.public_key().dual_parts().unwrap().0
+    }
+    fn mldsa87_public_key(&self) -> Vec<u8> {
+        self.0.public_key().dual_parts().unwrap().1
     }
     fn sign(&self, message: Vec<u8>) -> Result<Vec<u8>, PlatformError> {
-        Ok(self.0.sign(&message).to_vec())
+        Ok(self.0.sign(&message).into_bytes())
     }
 }
 
@@ -175,9 +178,9 @@ fn the_app_surface_end_to_end() {
         attestation_roots_pem: Some(roots),
         setup_link: Some(preview.link.clone()),
     };
-    let device: Arc<dyn DeviceKey> = Arc::new(EnclaveKey(SoftwareKey::generate_p256()));
-    let auth: Arc<dyn DeviceKey> = Arc::new(EnclaveKey(SoftwareKey::generate_p256()));
-    let admin: Arc<dyn DeviceKey> = Arc::new(EnclaveKey(SoftwareKey::generate_p256()));
+    let device: Arc<dyn DeviceKey> = Arc::new(EnclaveKey(SoftwareKey::generate_dual()));
+    let auth: Arc<dyn DeviceKey> = Arc::new(EnclaveKey(SoftwareKey::generate_dual()));
+    let admin: Arc<dyn DeviceKey> = Arc::new(EnclaveKey(SoftwareKey::generate_dual()));
     let nfc = Arc::new(Nfc {
         card: Mutex::new(SoftCard::load_dir(&dir.join("softcard-a"), PIN).unwrap()),
         sessions: Mutex::new(0),
@@ -450,13 +453,15 @@ fn the_app_surface_end_to_end() {
         setup_link: Some(ipad_link),
         ..config.clone()
     };
-    let ipad_auth = SoftwareKey::generate_p256();
+    // Test only: this second device's keys take the P-256 fallback, so one flow covers both
+    // dual shapes. The real iPad app, like the iPhone, prefers P-384 Enclave keys.
+    let ipad_auth = SoftwareKey::generate_dual_p256();
     let ipad_auth_pem = ipad_auth.to_pkcs8_pem().unwrap();
-    let ipad_admin = SoftwareKey::generate_p256();
+    let ipad_admin = SoftwareKey::generate_dual_p256();
     let ipad_admin_pem = ipad_admin.to_pkcs8_pem().unwrap();
     let ipad = Approver::new(
         ipad_cfg,
-        Arc::new(EnclaveKey(SoftwareKey::generate_p256())),
+        Arc::new(EnclaveKey(SoftwareKey::generate_dual_p256())),
         Arc::new(EnclaveKey(ipad_auth)),
         Some(Arc::new(EnclaveKey(ipad_admin))),
         SavedState::default(),

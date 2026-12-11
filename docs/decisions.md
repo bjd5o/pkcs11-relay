@@ -305,6 +305,16 @@ Decision (Brian): Intel Macs aren't supported. The provider ships for Apple sili
 Context: the milestone 7 plan vendored the OASIS PKCS#11 3.1 headers. OASIS has since published 3.2 headers in the same repository.
 Decision (Brian): vendor 3.2, pinned to a commit (`1d5e40e`, 2025-10-22), because the published 3.2 headers changed after their release. The provider still fills the 2.40 `CK_FUNCTION_LIST`, which 3.2 keeps unchanged, so callers see the same ABI; 3.2's additions (`CK_FUNCTION_LIST_3_2`, key encapsulation, post-quantum mechanisms) are declared but not implemented. Source and hashes are in `apps/apple/Provider/include/README.md`.
 
+## 2026-11-23: Keychain extension, spec and wire format
+
+Context: `docs/cryptotokenkit.md` and its prototype. The spec and wire-format text adds the extension, `keys[].certificates`, `keys[].accepts_digest`, `POST /v1/audit/local`, its failure table and a phase after milestone 7.
+Decision (Brian): approved as drafted. Details settled in the draft:
+- Certificates are at most 4 per key and 2 KiB each, which keeps a full manifest under its 1 MiB limit.
+- The client id is `<device-id>-keychain`, so a device id over 55 characters can't turn the extension on.
+- An RSA `sign` key with `accepts_digest` takes only a SHA-256, SHA-384 or SHA-512 DigestInfo.
+- A local audit post is accepted up to 7 days after its request expired. It isn't accepted for a client with no grant for the key, so those denials aren't logged at the relay.
+- Verifiers from before the new manifest fields reject a manifest that uses them, so everything is updated first.
+
 ## 2026-12-04: Release workflow, with signing in CI only when its secrets are set
 
 Context: the v0.7.0 release was done by hand from `docs/provider-macos.md`. An upload timed out, a retry left a second draft, and the release was published from the draft with two of six files; mise's version proxy then cached that incomplete release. Milestone 7 had kept notarization out of CI so the Developer ID key stays off GitHub.
@@ -324,4 +334,116 @@ Decision (Brian approved both):
 - CI keeps crane's dependency build and the vendored crate sources between runs: `main` exports them with `nix-store --export` (about 400 MB uncompressed) into `actions/cache`, and later runs import them as root. We didn't use `nix-community/cache-nix-action`, which caches all of `/nix` (several GB per OS against the repository's 10 GB cache limit) and doesn't list Flox's installer as compatible.
 - `integration` keeps the image builds' BuildKit cache mounts (cargo's registry and target directories) between runs with `.github/ci-cache-mounts.sh`, two throwaway `docker buildx build` runs that copy them in and out of an `actions/cache` directory. We didn't use `reproducible-containers/buildkit-cache-dance`, which does the same in a post step that only the combined `actions/cache` can follow. The Dockerfiles change only in naming the registry mount (`id=cargo-registry`).
 - Both caches are saved from `main` only, like rust-cache. Neither changes what is built or tested: a cache miss only makes the run slower.
+
+## 2026-12-06: End-to-end post-quantum cryptography
+
+Context: Brian asked to move the Secure Enclave keys to post-quantum algorithms, then to cover the whole chain. ML-KEM can't sign, so the Enclave keys use ML-DSA. The plan is `docs/pqc-plan.md`.
+Decision (Brian):
+- Result sealing uses the HPKE MLKEM1024-P384 hybrid (`0x0051`), not pure ML-KEM-1024.
+- TLS between clients, apps and the relay uses SecP384r1MLKEM1024 (RFC 10024), with rustls on `aws-lc-rs` instead of `ring`. This reverses the earlier choice of `ring` for static musl builds.
+- Current PIV and OpenPGP card algorithms stay supported. Post-quantum hybrids (ML-DSA-87+Ed448 for OpenPGP; an ML-DSA-87 co-signature for PIV) are implemented and preferred when a card supports them. No signing key material outside a card: no software or second manifest signer.
+- Cut over: keys and messages made by the apps and provider are post-quantum only. Existing devices re-enroll and clients re-pair, as for client grants (2026-11-19).
+- Approved: the `ml-dsa` =0.1.2 dependency, the `hpke/mlkem` and `pgp/pqc` features, `aws-lc-rs`, the spec and wire-format changes in the plan, and an iOS/macOS 26 deployment target.
+Open: which hybrid signatures the client and Secure Enclave keys use, our own SecP384r1MLKEM1024 group (rustls has none yet), and the keychain extension key's storage (plan Q1–Q3).
+
+## 2026-12-06: Dual signatures with a P-256 half; Enclave client key
+
+Context: plan Q1 asked which hybrid signature the client and Secure Enclave keys use. The Enclave's only curve is P-256, and no composite ML-DSA standard pairs ML-DSA-87 with P-256. The provider's client key was a file on every platform.
+Decision (Brian):
+- Every non-OpenPGP signing key is a dual key: ECDSA P-256 plus ML-DSA-87. Both sign the same bytes, both must verify, and no combiner is built. This covers device, relay-auth, admin-auth and client keys, and the PIV attest key once a card supports ML-DSA.
+- The classical half is P-256 everywhere (Enclave, card, TPM or file), for simplicity. Its fallback strength is about 128-bit, so the spec and wire format carry a warning to move to a stronger curve as soon as the Secure Enclave supports one.
+- The provider keeps its client key in the Secure Enclave whenever one that supports ML-DSA-87 is available, and in a file otherwise. Not configurable. Once an Enclave key exists, the provider never replaces it silently. It reaches CryptoKit through a small Swift shim (Security.framework has no ML-DSA key type).
+- If the provider's Swift shim can't use the Enclave from inside other processes (prototype 0(d)), the design is revisited. Macs don't fall back to the file key automatically.
+
+## 2026-12-06: Our own SecP384r1MLKEM1024 group; keychain extension key storage
+
+Context: plan Q2 and Q3. No rustls release implements SecP384r1MLKEM1024. Security.framework has no ML-DSA key type, so the keychain extension's `SecKey` client key can't become a dual key.
+Decision (Brian), as recommended:
+- Until rustls ships the group, we implement SecP384r1MLKEM1024 as a rustls `SupportedKxGroup` over `aws-lc-rs`. aws-lc does every cryptographic operation and rustls runs the key schedule; our code only lays out shares and secrets per RFC 10024 (classical first) and checks lengths. This is integration, not custom cryptography under the project rule. It is tested against OpenSSL 3.5 and offered upstream.
+- The keychain extension's client key becomes two CryptoKit Enclave keys, whose wrapped blobs sit in generic-password items in the shared access group (`AfterFirstUnlockThisDeviceOnly`, no biometric). This is built in the extension's own work. Prototype P10 (the key used from the extension while locked) reruns now for the new form.
+
+## 2026-12-06: Dual key and signature encoding; RFC 9980 deferred
+
+Context: step 1 of `docs/pqc-plan.md`. The plan encoded dual keys and signatures as CBOR arrays, but the project's deterministic CBOR subset allows arrays only of text strings. rPGP's `pqc` feature turned out not to build alongside `hpke`'s `mlkem`.
+Decision (taken in step 1; Brian confirmed the concatenation encoding):
+- A dual key is the P-256 SPKI (91 bytes) followed by the ML-DSA-87 SPKI (2 614 bytes); a dual signature is the 64-byte `r ‖ s` followed by the 4 627-byte ML-DSA-87 signature. Both parts have fixed lengths, so the split is unambiguous, and each SPKI must be canonical. This keeps the CBOR parser unchanged, which is the smaller change to security-relevant code. Fields that held a 64-byte signature now take 64 or 4 691 bytes; the signer's key decides which is valid.
+- The platform `DeviceKey` (relay-ffi) hands over the P-256 point and the raw ML-DSA-87 public key, and `sign` returns both signatures back to back from one authentication.
+- RFC 9980 verification is deferred: `pgp` 0.21.1 with `pqc` depends on `ml-kem` 0.2.1 and `kem` 0.3.0-pre, which conflict with `hpke` 0.15.1's `ml-kem` 0.3. The `pqc` feature stays off until rPGP moves to `ml-kem` 0.3. v4 manifest signers work as before.
+- Attest keys stay P-256 only until softcard ML-DSA slots (step 2) and card support (step 5).
+
+## 2026-12-06: A key floor for the manifest signer; SHA-384 or SHA-512 only
+
+Context: while RFC 9980 waits on rPGP, the manifest signer stays classical OpenPGP. Its verifier checked the hash but accepted any key algorithm rPGP could verify.
+Decision (Brian):
+- The signer's primary key and any subkey that signs must be RSA of at least 3072 bits, ECDSA P-384 or P-521, or Ed448. Curves of 256 bits or fewer (Ed25519, P-256, secp256k1, brainpoolP256r1) and DSA are refused. ML-DSA-87+Ed448 joins the list when rPGP's `pqc` builds here; ML-DSA-65+Ed25519 stays out under the same curve rule.
+- A primary key below the floor is refused when the signer is configured (`ManifestSigner::from_bytes`, `PgpSecretKey::from_bytes`) and by `signer_status`, because it could certify any subkey. A signing subkey below the floor never counts.
+- Manifest and setup-link signatures must use SHA-384 or SHA-512; SHA-256 is now rejected. `relayctl` asks gpg for SHA-512, and the software signer makes ECDSA P-384 keys and signs with SHA-512.
+- Brainpool P-384/P-512 ECDSA would pass the curve rule, but rPGP 0.21.1 can't verify it, so it is left out.
+- Breaking: an existing Ed25519, P-256 or RSA-2048 signer key must be replaced, which means reconfiguring every client and app (spec: rotating the PGP key).
+
+## 2026-12-06: The relay link's TLS is hybrid-only; third-party calls keep defaults
+
+Context: step 2 of `docs/pqc-plan.md`. The earlier decisions to use `ring` (2026-11-15) are reversed by the PQ plan.
+Decision (taken in step 2, following the plan):
+- `relay_core::tls` holds the SecP384r1MLKEM1024 group and the relay link's provider: aws-lc-rs with that group only and TLS 1.3 cipher suites only. The relay's listener, the provider's and the approver's `ureq` agents, and the test approver's `reqwest` and WebSocket clients use it explicitly; none relies on the process default for the relay link.
+- The approver's unverified fetch of `relay-ca.pem` during setup also uses the hybrid provider, since it talks to the relay.
+- Third-party calls (APNs, ntfy, keyservers, `relay-server healthcheck` without `--ca`) use the aws-lc-rs defaults, installed as the process default in the relay.
+- `ureq` gains its `rustls-webpki-roots` feature (in its old default set), because without it a provider with no `relay_ca_file` would panic on the public roots.
+
+## 2026-12-07: Two dual shapes; P-384 preferred
+
+Context: the classical half of dual keys was P-256 because Apple documents only P-256 for the Secure Enclave (`docs/pqc-plan.md`, "Warning: the P-256 fallback"). Prototypes P13 and P14 (`prototypes/ctk`) showed that Enclave P-384 keys work on the Mac (macOS 27.0.1) and the iPhone (iOS 27.2.1): they refuse export, sign and do ECDH correctly, reload from their wrapped `toid` blob, and sit behind one Face ID with an ML-DSA-87 key. Apple DTS calls anything but P-256 unsupported.
+Decision (Brian: "Accept both, prefer P-384"):
+- A second dual algorithm, `p384+mldsa87`: the P-384 SPKI (120 bytes) followed by the ML-DSA-87 SPKI, 2 734 bytes; signatures are P-384 `r ‖ s` over SHA-384 (96 bytes) followed by ML-DSA-87, 4 723 bytes. `p256+mldsa87` stays.
+- Wherever a dual key is required (client, device, relay-auth, admin-auth), both shapes are accepted. The encoding's length picks the shape, and the classical half must match it.
+- New keys prefer P-384: `SoftwareKey::generate_dual` makes `p384+mldsa87`, and `generate_dual_p256` the fallback. The provider's new file keys are P-384; existing P-256 dual keys keep working. The platform key interface (`DeviceKey`) hands over the classical point (65 or 97 bytes); Enclave code prefers P-384 and falls back to P-256 if the platform refuses (steps 3 and 4).
+- Not changed: the attest key (PIV) and attestation formats, which wait for card support.
+- Risk: an OS release could stop accepting P-384 in the Enclave, or change the `toid` blob. New keys would then fall back to P-256; keys that no longer load mean re-enrolling devices or re-pairing clients.
+
+## 2026-12-07: The provider's Enclave key file, SHA-384 blob checksums, macOS 26
+
+Context: step 3 of `docs/pqc-plan.md`. While testing the Enclave client key, a test handed the Enclave a P-384 `toid` blob with one byte flipped. The first load wrongly succeeded; on a rerun the Secure Enclave Processor panicked ("SEP Panic: sks") and took the Mac down with a kernel panic. CryptoKit P-256 and ML-DSA-87 blobs had been refused cleanly in prototype 0(d).
+Decision (Brian):
+- The key file the provider's `client_key` names is either PEM (the file key) or tagged JSON for the Enclave key (format in the plan, "The provider's client key"). Unknown fields are refused.
+- P-384 stays the preferred classical half in the Enclave ("Keep P-384 with checksum, but use SHA-384"). Each blob carries its SHA-384, and the provider checks both before any Enclave call; a mismatch fails with "the file is damaged … delete it and pair again". This catches accidental damage. It can't stop a process running as the user that rewrites the file on purpose, but such a process could also call the Enclave directly.
+- No test, in Rust or Swift, ever hands the Enclave an altered blob. Tests that need the Enclave run only with `RELAY_TEST_ENCLAVE=1`.
+- The macOS dylib, the iPadOS XCFramework and the SampleSigner app target macOS and iPadOS 26 (was 13 and 17). Older macOS can't load the provider anymore. The approver app's target is unchanged here (step 4).
+- To consider: reporting the SEP panic to Apple Product Security.
+
+## 2026-12-07: mise is the only distribution; Flox holds the dev tools; the Nix flake is gone
+
+Context: step 3 links a Swift shim into the provider on macOS, built with Xcode's `swiftc`. The Nix build has no Xcode in its sandbox and failed (`tool 'swiftc' not found`). A provider without the Enclave on Macs was ruled out.
+Decision (Brian):
+- `flake.nix` and `flake.lock` are removed, with the `nix flake check` steps in CI. The provider ships only as release assets, installed with `mise use github:bjd5o/pkcs11-relay@<version>` on macOS and Linux. This reverses the flake as "the main path" in `docs/milestone-7.md`.
+- Development tools live in the project Flox environment (`.flox/env`), as many as possible, so tools aren't split between mise and Flox: rustup, cargo-fuzz, xcodegen, GnuPG, docker, docker-compose, colima, yubikey-manager, OpenSC, OpenSSL, `pkcs11-provider` and OpenSSH. `mise.toml` and `mise.lock` are removed; mise is only how users install the provider. Xcode comes from Apple.
+- Rust is pinned once, as `RUSTUP_TOOLCHAIN` in the Flox manifest; its hook installs that toolchain with rustfmt, clippy and (on macOS) the iOS targets. CI reads the version from there. The Docker images' `rust:<version>-` tags must match it by hand, as the `sync-rust` task that synced them is gone.
+- The macOS CI jobs move to `macos-26`, since the dylib and SampleSigner target 26.
+
+## 2026-12-07: Strict modes instead of blob checksums
+
+Context: the Enclave key file carried a SHA-384 per blob (decision above). Anyone who can rewrite the blobs can rewrite their digests, so they guarded only against corruption. A signature over the blobs from a key the provider trusts would need a trust anchor the writer can't change; the only one is the manifest chain, through pairing. Either way, the writer runs as the user and can hand the Enclave a bad blob without the provider.
+Decision (Brian: "Drop hash, strict perms"):
+- The SHA-384 fields are gone; the file is `v`, `kind`, `classical`, `classical_blob`, `mldsa87_blob`, `public_key`.
+- Before a client key file is parsed, the provider checks the open file and its directory, OpenSSH-style. The file must be a regular file owned by the effective user, with no group or other access. Its directory (after resolving symlinks) must be owned by that user or root, with no group or other write. Anything else fails with the fix ("it must be yours, mode 0600, in a directory only you can write"). The effective uid comes from `geteuid` in the C ABI module, with no new dependency.
+- Directories the provider creates for a key file are 0700.
+- PEM file keys get the same rule (Brian: no existing installs to protect). A loose PEM key, which used to only warn, is now refused; `gen-fixtures` fails if it can't make `client.pem` 0600.
+- The checksum bullets of the decision above are superseded.
+
+## 2026-12-07: The approver app's dual Enclave keys
+
+Context: step 4 of `docs/pqc-plan.md`. The app's device, relay-auth and admin keys were single CryptoKit Enclave P-256 keys, each blob in its own keychain item.
+Decision (taken in step 4, following the plan and "Accept both, prefer P-384"):
+- Each key is a dual key: P-384 through Security.framework (`SecKeyCreateRandomKey` with the Enclave token; the wrapped blob is the `toid` attribute, reloaded with `SecKeyCreateWithData` and `kSecUseAuthenticationContext`), or P-256 through CryptoKit if the Enclave refuses P-384, plus CryptoKit ML-DSA-87. Both halves get the same access control: `.privateKeyUsage`, plus `.biometryCurrentSet` for the device and admin keys, `WhenUnlockedThisDeviceOnly`.
+- One keychain item per key holds both blobs as JSON, so the halves are written and deleted together. The account names are unchanged.
+- An item from before dual keys is not migrated: loading fails with "reset the app and enroll again" (Brian: no existing installs to protect).
+- The app targets iOS and macOS 26 (was 17 and 14), and `build-xcframework.sh` builds RelayFFI for 26.
+
+## 2026-12-09: Main's CI and release workflow without the flake, on macOS 26
+
+Context: merging `main` into the post-quantum branch brought the faster CI (parallel jobs, the `changes` filter, rust-cache) and the release workflow (2026-12-04, 2026-12-05), which read Rust from `mise.toml` and build and install the flake. Both are gone here (2026-12-07).
+Decision (Brian: "Merge main"):
+- Every workflow and `deploy/release/macos.sh` read Rust from `RUSTUP_TOOLCHAIN` in the Flox manifest.
+- The `flake-macos` and `flake-linux` jobs, the `flake` output of `.github/ci-changes.sh` and the release's `install-flake` job are removed, with crane's cache. The Docker cache mounts stay.
+- The macOS jobs that build or load the provider or the apps run on `macos-26`: `apple-e2e`, `apple-provider`, `apple-device`, `provider-macos`, the release's macOS build and its mise install check. Publishing only checks signatures and stays on `macos-15`.
+- Changes under `.flox/` now run the apple jobs, since their Rust version comes from there.
 

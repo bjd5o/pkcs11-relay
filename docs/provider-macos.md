@@ -4,25 +4,7 @@
 
 ## Install
 
-Pick one. Each puts the same module on disk; only the path differs.
-
-**Flox** (built from source on your machine, a minute or two the first time):
-
-```sh
-flox install github:bjd5o/pkcs11-relay/v0.7.0#relay-pkcs11
-# module: $FLOX_ENV/lib/librelay_pkcs11.dylib
-```
-
-Or in a manifest, under `[install]`: `relay-pkcs11.flake = "github:bjd5o/pkcs11-relay/v0.7.0"`.
-
-**Nix:**
-
-```sh
-nix profile install github:bjd5o/pkcs11-relay/v0.7.0#relay-pkcs11
-# module: ~/.nix-profile/lib/librelay_pkcs11.dylib
-```
-
-**mise** (downloads the signed and notarized release build):
+Install it with mise, which downloads the signed and notarized release build:
 
 ```sh
 mise use -g github:bjd5o/pkcs11-relay@0.7.0
@@ -31,7 +13,7 @@ mise use -g github:bjd5o/pkcs11-relay@0.7.0
 
 **By hand:** download `relay-pkcs11-v0.7.0-aarch64-apple-darwin.tar.gz` and `SHA256SUMS` from the GitHub release, check it with `shasum -a 256 -c SHA256SUMS --ignore-missing`, and unpack it anywhere. The dylib is notarized, so a browser download loads without a Gatekeeper prompt (macOS checks the ticket online the first time).
 
-The Nix and Flox build needs macOS 14 or newer; the release build needs macOS 13 or newer.
+The release build needs macOS 26 or newer on Apple silicon: the provider keeps its client key in the Secure Enclave, which needs Enclave ML-DSA-87.
 
 ## Configuration
 
@@ -81,15 +63,15 @@ Making the keys visible to every app would need a CryptoTokenKit extension, whic
 
 ## Releasing (maintainer)
 
-Releases are made by `.github/workflows/release.yml`; the design is in `docs/decisions.md` (2026-12-04). The version in `Cargo.toml` (`[workspace.package]`) must match the tag: the flake package and `C_GetInfo` report it. Release only from a green `main`.
+Releases are made by `.github/workflows/release.yml`; the design is in `docs/decisions.md` (2026-12-04). The version in `Cargo.toml` (`[workspace.package]`) must match the tag: `C_GetInfo` reports it. Release only from a green `main`.
 
-1. Tag `main` and push the tag. A pushed tag is final, because Flox and Nix installs pin to it. A tag with a suffix, such as `v0.7.1-rc.1`, becomes a prerelease.
+1. Tag `main` and push the tag. A pushed tag is final, because mise installs pin to it. A tag with a suffix, such as `v0.7.1-rc.1`, becomes a prerelease.
 
    ```sh
    git fetch origin && git tag -a v0.7.1 origin/main -m "pkcs11-relay 0.7.1" && git push origin v0.7.1
    ```
 
-2. The workflow builds the Linux modules and puts them on a draft release. With the signing secrets set (below), it also signs, notarizes and adds the macOS archive, publishes, and test-installs the release with mise and the flake. Nothing else to do.
+2. The workflow builds the Linux modules and puts them on a draft release. With the signing secrets set (below), it also signs, notarizes and adds the macOS archive, publishes, and test-installs the release with mise on macOS and Linux. Nothing else to do.
 3. **Without the signing secrets,** the workflow stops with a warning that the macOS archive is missing. On the Mac, with the Developer ID certificate in the keychain and the `Relay Notary` profile saved (`docs/milestone-7.md`, "Signing and notarization"):
 
    ```sh

@@ -304,7 +304,7 @@ pub fn generate(
     w(&out.join("pin"), PIN)?;
     tls_material(out)?;
 
-    let client = SoftwareKey::generate_ed25519();
+    let client = SoftwareKey::generate_dual();
     w(
         &out.join("client.pem"),
         client.to_pkcs8_pem().map_err(|e| e.to_string())?.as_bytes(),
@@ -378,10 +378,10 @@ pub fn generate(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(
-            out.join("client.pem"),
-            std::fs::Permissions::from_mode(0o600),
-        );
+        // The provider refuses a client key file with group or other access.
+        let key = out.join("client.pem");
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("{}: {e}", key.display()))?;
     }
     Ok(())
 }

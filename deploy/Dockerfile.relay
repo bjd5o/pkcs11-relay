@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # The relay: one static musl binary in a distroless image, running as non-root.
 # Multi-arch: docker buildx build --platform linux/amd64,linux/arm64 -f deploy/Dockerfile.relay .
-# Rust version: kept equal to mise.toml by `mise run sync-rust`.
+# Rust version: kept equal to RUSTUP_TOOLCHAIN in .flox/env/manifest.toml.
 FROM rust:1.95.0-alpine AS build
 RUN apk add --no-cache musl-dev
 WORKDIR /src

@@ -1,7 +1,9 @@
 # shellcheck shell=sh
 # Shared by the simulator tests (tests/sim-e2e.sh, tests/sim-provider.sh). The helpers take
 # what they need as arguments and hand results back on stdout, so they set nothing in the
-# calling script; diagnostics go to stderr. Needs Xcode, python3 and curl.
+# calling script; diagnostics go to stderr. Needs Xcode and python3. The
+# relay accepts only SecP384r1MLKEM1024, which curl doesn't offer, so health polls use
+# `relay-server healthcheck`.
 
 # step NAME: start a phase, with the seconds since the script started, so CI logs show where the
 # time goes.
@@ -74,10 +76,10 @@ start_relay() {
   # the relay running. This trap lives in the $(...) subshell only; the caller's own trap is
   # untouched, and takes over once it has the PID.
   trap 'kill "$pid" 2>/dev/null; exit 130' INT TERM
-  # A deadline in seconds, not a count of polls: each poll can take up to curl's --max-time,
+  # A deadline in seconds, not a count of polls: each poll can take up to healthcheck's 5 s timeout,
   # which stops a listener that accepts but never answers from hanging the poll.
   deadline=$(($(date +%s) + 10))
-  until curl -fs --max-time 2 --cacert "$w/relay-ca.pem" "https://localhost:$port/healthz" >/dev/null 2>&1; do
+  until target/debug/relay-server healthcheck --url "https://localhost:$port/healthz" --ca "$w/relay-ca.pem" >/dev/null 2>&1; do
     if ! kill -0 "$pid" 2>/dev/null; then
       echo "relay exited during startup:" >&2; cat "$w/relay.log" >&2
       return 1

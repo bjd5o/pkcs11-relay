@@ -59,9 +59,9 @@ pub enum Lookup {
     Disabled,
 }
 
-/// The HTTP client for keyserver lookups: 10 s timeout, no redirects, rustls with ring.
+/// The HTTP client for keyserver lookups: 10 s timeout, no redirects, aws-lc-rs defaults.
 pub fn http_client() -> Result<reqwest::Client, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    relay_core::tls::install_outbound_default();
     reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())

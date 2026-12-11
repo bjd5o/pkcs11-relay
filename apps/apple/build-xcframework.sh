@@ -31,7 +31,7 @@ case " $TARGETS " in *" aarch64-apple-darwin "*) ;; *) TARGETS="$TARGETS aarch64
 TARGET_ARGS=""
 for t in $TARGETS; do TARGET_ARGS="$TARGET_ARGS --target $t"; done
 # shellcheck disable=SC2086
-IPHONEOS_DEPLOYMENT_TARGET=17.0 MACOSX_DEPLOYMENT_TARGET=14.0 \
+IPHONEOS_DEPLOYMENT_TARGET=26.0 MACOSX_DEPLOYMENT_TARGET=26.0 \
   cargo build -p relay-ffi --lib --profile "$PROFILE" $TARGET_ARGS $FEATURE_ARGS
 
 mkdir -p "$OUT/bindings" "$OUT/headers"

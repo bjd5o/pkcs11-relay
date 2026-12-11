@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build librelay_pkcs11.dylib for Apple silicon Macs, macOS 13 and newer (Intel Macs aren't
-# supported):
+# Build librelay_pkcs11.dylib for Apple silicon Macs, macOS 26 and newer (the Secure Enclave
+# client key needs Enclave ML-DSA-87; Intel Macs aren't supported):
 #   deploy/macos/build-provider.sh
 #   CODESIGN_IDENTITY="Developer ID Application: …" deploy/macos/build-provider.sh
 # Output: dist/librelay_pkcs11-aarch64-apple-darwin.dylib. Without CODESIGN_IDENTITY it keeps
@@ -17,7 +17,7 @@ mkdir -p dist
 # proc-macro dylibs come out malformed ("mis-aligned LINKEDIT"; see
 # apps/apple/build-xcframework.sh).
 env -u MACOSX_DEPLOYMENT_TARGET cargo build --release --locked -p relay-pkcs11 --lib
-MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked -p relay-pkcs11 --lib --target "$target"
+MACOSX_DEPLOYMENT_TARGET=26.0 cargo build --release --locked -p relay-pkcs11 --lib --target "$target"
 cp "target/$target/release/$name" "$out"
 # Callers dlopen the module by path; @rpath only matters for tools that link it.
 install_name_tool -id "@rpath/$name" "$out"

@@ -64,8 +64,14 @@ pub enum Algorithm {
     P384,
     /// Key agreement only (`encrypt` keys).
     X25519,
-    /// Client identity keys, and `sign` / `auth` hardware keys (EdDSA).
+    /// `sign` / `auth` hardware keys (EdDSA).
     Ed25519,
+    /// A dual key (wire-format §2): ECDSA P-256 plus ML-DSA-87, both signing every message.
+    /// Client identity, device, relay-auth and admin-auth keys. Never a hardware-role key.
+    P256MlDsa87,
+    /// A dual key with ECDSA P-384 as the classical half. Preferred where the platform can make
+    /// one; the same roles as [`Algorithm::P256MlDsa87`].
+    P384MlDsa87,
 }
 
 impl Algorithm {
@@ -77,6 +83,8 @@ impl Algorithm {
             Algorithm::P384 => "p384",
             Algorithm::X25519 => "x25519",
             Algorithm::Ed25519 => "ed25519",
+            Algorithm::P256MlDsa87 => "p256+mldsa87",
+            Algorithm::P384MlDsa87 => "p384+mldsa87",
         }
     }
 
@@ -88,8 +96,15 @@ impl Algorithm {
             "p384" => Algorithm::P384,
             "x25519" => Algorithm::X25519,
             "ed25519" => Algorithm::Ed25519,
+            "p256+mldsa87" => Algorithm::P256MlDsa87,
+            "p384+mldsa87" => Algorithm::P384MlDsa87,
             _ => return Err(Error::Decode(format!("unknown algorithm `{s}`"))),
         })
+    }
+
+    /// A dual key: a classical ECDSA half plus ML-DSA-87.
+    pub fn is_dual(self) -> bool {
+        matches!(self, Algorithm::P256MlDsa87 | Algorithm::P384MlDsa87)
     }
 
     pub fn is_rsa(self) -> bool {
@@ -168,6 +183,7 @@ impl Role {
         match self {
             Role::Sign | Role::Auth => alg.is_rsa() || alg.is_ecdsa() || alg == Algorithm::Ed25519,
             Role::Encrypt => alg.is_rsa() || alg.is_ecdh(),
+            // Dual attest keys wait for PIV ML-DSA slots (docs/pqc-plan.md, "Cards").
             Role::Attest => alg == Algorithm::P256,
         }
     }
@@ -180,6 +196,108 @@ enum Material {
     P384(p384::ecdsa::VerifyingKey),
     X25519([u8; 32]),
     Ed25519(ed25519_dalek::VerifyingKey),
+    Dual(Box<DualMaterial>),
+}
+
+#[derive(Clone)]
+struct DualMaterial {
+    classical: Classical,
+    mldsa87: ml_dsa::VerifyingKey<ml_dsa::MlDsa87>,
+}
+
+/// A dual key's classical half.
+#[derive(Clone)]
+enum Classical {
+    P256(p256::ecdsa::VerifyingKey),
+    P384(p384::ecdsa::VerifyingKey),
+}
+
+impl Classical {
+    fn point(&self) -> Vec<u8> {
+        match self {
+            Classical::P256(k) => k.to_sec1_point(false).as_bytes().to_vec(),
+            Classical::P384(k) => k.to_sec1_point(false).as_bytes().to_vec(),
+        }
+    }
+}
+
+/// Length of a P-256 SubjectPublicKeyInfo (uncompressed point).
+pub const P256_SPKI_LEN: usize = 91;
+/// Length of a P-384 SubjectPublicKeyInfo (uncompressed point).
+pub const P384_SPKI_LEN: usize = 120;
+/// Length of an ML-DSA-87 public key (FIPS 204).
+pub const MLDSA87_PUBLIC_LEN: usize = 2_592;
+/// Length of an ML-DSA-87 SubjectPublicKeyInfo.
+pub const MLDSA87_SPKI_LEN: usize = 2_614;
+/// A `p256+mldsa87` key's encoding: the P-256 SPKI followed by the ML-DSA-87 SPKI
+/// (wire-format §2).
+pub const DUAL_P256_KEY_LEN: usize = P256_SPKI_LEN + MLDSA87_SPKI_LEN;
+/// A `p384+mldsa87` key's encoding: the P-384 SPKI followed by the ML-DSA-87 SPKI.
+pub const DUAL_P384_KEY_LEN: usize = P384_SPKI_LEN + MLDSA87_SPKI_LEN;
+/// Length of an ML-DSA-87 signature (FIPS 204).
+pub const MLDSA87_SIG_LEN: usize = 4_627;
+/// A `p256+mldsa87` signature: P-256 `r || s` followed by the ML-DSA-87 signature
+/// (wire-format §1.4).
+pub const DUAL_P256_SIG_LEN: usize = 64 + MLDSA87_SIG_LEN;
+/// A `p384+mldsa87` signature: P-384 `r || s` (96 bytes) followed by the ML-DSA-87 signature.
+pub const DUAL_P384_SIG_LEN: usize = 96 + MLDSA87_SIG_LEN;
+
+/// A protocol signature (wire-format §1.4): 64 bytes for P-256 and Ed25519 keys,
+/// [`DUAL_P256_SIG_LEN`] or [`DUAL_P384_SIG_LEN`] for dual keys. Which length a message needs
+/// depends on its signer's key, which [`PublicKey::verify_message`] checks.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Signature(Vec<u8>);
+
+impl Signature {
+    /// Accept the lengths a protocol signature can have.
+    pub fn from_bytes(b: Vec<u8>) -> Result<Self> {
+        match b.len() {
+            64 | DUAL_P256_SIG_LEN | DUAL_P384_SIG_LEN => Ok(Signature(b)),
+            n => Err(Error::Decode(format!(
+                "a signature is 64, {DUAL_P256_SIG_LEN} or {DUAL_P384_SIG_LEN} bytes, not {n}"
+            ))),
+        }
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+/// Refuse a key that is not a dual key (P-256 or P-384, plus ML-DSA-87). Every key the apps
+/// and the provider make for themselves (client, device, relay-auth, admin-auth) is dual
+/// (docs/pqc-plan.md).
+pub fn require_dual(key: &PublicKey, what: &str) -> Result<()> {
+    if key.algorithm().is_dual() {
+        Ok(())
+    } else {
+        Err(Error::InvalidKey(format!(
+            "{what} keys are dual: P-256 or P-384, plus ML-DSA-87"
+        )))
+    }
+}
+
+impl fmt::Debug for Signature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Signature({} bytes)", self.0.len())
+    }
+}
+
+/// A single P-256 `r || s` or Ed25519 signature.
+impl From<[u8; 64]> for Signature {
+    fn from(b: [u8; 64]) -> Self {
+        Signature(b.to_vec())
+    }
+}
+
+impl AsRef<[u8]> for Signature {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 /// A parsed public key in its single accepted SPKI encoding.
@@ -225,11 +343,120 @@ const OID_X25519: &str = "1.3.101.110";
 const OID_RSA: &str = "1.2.840.113549.1.1.1";
 const OID_EC: &str = "1.2.840.10045.2.1";
 const OID_ED25519: &str = "1.3.101.112";
+/// `id-ml-dsa-87` (FIPS 204, RFC 9881).
+const OID_MLDSA87: &str = "2.16.840.1.101.3.4.3.19";
+
+/// Parse a canonical ML-DSA-87 SubjectPublicKeyInfo (absent parameters). Only ever a dual key's
+/// half: a standalone ML-DSA-87 key is not a protocol key.
+fn parse_mldsa87_spki(spki: &[u8]) -> Result<ml_dsa::VerifyingKey<ml_dsa::MlDsa87>> {
+    use p256::pkcs8::der::Decode;
+    use p256::pkcs8::spki::SubjectPublicKeyInfoRef;
+    use p256::pkcs8::{DecodePublicKey, EncodePublicKey};
+    let info = SubjectPublicKeyInfoRef::from_der(spki)
+        .map_err(|e| Error::InvalidKey(format!("not a SubjectPublicKeyInfo: {e}")))?;
+    if info.algorithm.oid.to_string() != OID_MLDSA87 {
+        return Err(Error::InvalidKey(
+            "the second half of a dual key must be ML-DSA-87".into(),
+        ));
+    }
+    let k = ml_dsa::VerifyingKey::<ml_dsa::MlDsa87>::from_public_key_der(spki)
+        .map_err(|e| Error::InvalidKey(format!("bad ML-DSA-87 key: {e}")))?;
+    let der = k
+        .to_public_key_der()
+        .map_err(|e| Error::InvalidKey(e.to_string()))?;
+    if der.as_bytes() != spki {
+        return Err(Error::InvalidKey(
+            "ML-DSA-87 key is not in its canonical encoding".into(),
+        ));
+    }
+    Ok(k)
+}
 
 impl PublicKey {
-    /// Parse a DER SubjectPublicKeyInfo, accepting only the canonical encoding of each
-    /// supported algorithm: the input must equal what the key re-encodes to.
+    /// Parse a key in its wire encoding (wire-format §2): a DER SubjectPublicKeyInfo, or a dual
+    /// key's two SPKIs back to back. Only the canonical encoding of each supported algorithm is
+    /// accepted: the input must equal what the key re-encodes to.
     pub fn from_spki(spki: &[u8]) -> Result<Self> {
+        match spki.len() {
+            DUAL_P256_KEY_LEN => Self::from_dual(spki, P256_SPKI_LEN),
+            DUAL_P384_KEY_LEN => Self::from_dual(spki, P384_SPKI_LEN),
+            _ => Self::from_single_spki(spki),
+        }
+    }
+
+    /// A dual key from its two halves as platforms export them: the uncompressed classical
+    /// point (65 bytes for P-256, 97 for P-384) and the raw ML-DSA-87 public key (2 592 bytes).
+    pub fn dual_from_parts(classical_point: &[u8], mldsa87_raw: &[u8]) -> Result<Self> {
+        use p256::pkcs8::EncodePublicKey;
+        if classical_point.first() != Some(&0x04) {
+            return Err(Error::InvalidKey(
+                "the classical half must be an uncompressed point".into(),
+            ));
+        }
+        let mut enc = match classical_point.len() {
+            65 => p256::ecdsa::VerifyingKey::from_sec1_bytes(classical_point)
+                .map_err(|e| Error::InvalidKey(format!("bad P-256 point: {e}")))?
+                .to_public_key_der(),
+            97 => p384::ecdsa::VerifyingKey::from_sec1_bytes(classical_point)
+                .map_err(|e| Error::InvalidKey(format!("bad P-384 point: {e}")))?
+                .to_public_key_der(),
+            n => {
+                return Err(Error::InvalidKey(format!(
+                    "the classical half is a 65-byte P-256 or 97-byte P-384 point, not {n} bytes"
+                )))
+            }
+        }
+        .map_err(|e| Error::InvalidKey(e.to_string()))?
+        .into_vec();
+        let raw = ml_dsa::EncodedVerifyingKey::<ml_dsa::MlDsa87>::try_from(mldsa87_raw).map_err(
+            |_| {
+                Error::InvalidKey(format!(
+                    "an ML-DSA-87 public key is {MLDSA87_PUBLIC_LEN} bytes"
+                ))
+            },
+        )?;
+        let m = ml_dsa::VerifyingKey::<ml_dsa::MlDsa87>::decode(&raw);
+        enc.extend_from_slice(
+            m.to_public_key_der()
+                .map_err(|e| Error::InvalidKey(e.to_string()))?
+                .as_bytes(),
+        );
+        Self::from_spki(&enc)
+    }
+
+    /// A dual key's halves as platforms use them: the uncompressed classical point (P-256 or
+    /// P-384) and the raw ML-DSA-87 public key. `None` for any other key.
+    pub fn dual_parts(&self) -> Option<(Vec<u8>, Vec<u8>)> {
+        let Material::Dual(d) = &self.material else {
+            return None;
+        };
+        Some((d.classical.point(), d.mldsa87.encode().to_vec()))
+    }
+
+    /// Split at the classical SPKI's length; that length already chose the curve, and the
+    /// parsed half must match it.
+    fn from_dual(enc: &[u8], classical_len: usize) -> Result<Self> {
+        let (c_spki, m_spki) = enc.split_at(classical_len);
+        let c = Self::from_single_spki(c_spki)?;
+        let (algorithm, classical) = match (c.material, classical_len) {
+            (Material::P256(k), P256_SPKI_LEN) => (Algorithm::P256MlDsa87, Classical::P256(k)),
+            (Material::P384(k), P384_SPKI_LEN) => (Algorithm::P384MlDsa87, Classical::P384(k)),
+            _ => {
+                return Err(Error::InvalidKey(
+                    "the first half of a dual key must be P-256 or P-384".into(),
+                ))
+            }
+        };
+        let mldsa87 = parse_mldsa87_spki(m_spki)?;
+        Ok(PublicKey {
+            fingerprint: Fingerprint::of_spki(enc),
+            spki: enc.to_vec(),
+            algorithm,
+            material: Material::Dual(Box::new(DualMaterial { classical, mldsa87 })),
+        })
+    }
+
+    fn from_single_spki(spki: &[u8]) -> Result<Self> {
         use p256::pkcs8::der::Decode;
         use p256::pkcs8::spki::SubjectPublicKeyInfoRef;
 
@@ -357,15 +584,46 @@ impl PublicKey {
         self.algorithm
     }
 
-    /// Verify a protocol signature (wire-format §1.4): Ed25519 strict, or ECDSA P-256 with
-    /// SHA-256 over `msg` and a raw `r || s` signature. RSA keys never sign protocol messages.
+    /// Verify a protocol signature (wire-format §1.4): Ed25519 strict; ECDSA P-256 with
+    /// SHA-256 over `msg` and a raw `r || s` signature; or, for a dual key, both a classical and
+    /// a pure ML-DSA-87 signature (empty context) over the same `msg`, and both must verify. The
+    /// classical half is ECDSA P-256 with SHA-256 (`r || s`, 64 bytes) or ECDSA P-384 with
+    /// SHA-384 (96 bytes), per the key. RSA keys and single P-384 keys never sign protocol
+    /// messages.
     pub fn verify_message(&self, msg: &[u8], sig: &[u8]) -> Result<()> {
         let bad = || Error::Crypto("signature does not verify".into());
+        let p256_verify = |k: &p256::ecdsa::VerifyingKey, sig: &[u8]| {
+            use p256::ecdsa::signature::Verifier;
+            let sig = p256::ecdsa::Signature::from_slice(sig).map_err(|_| bad())?;
+            k.verify(msg, &sig).map_err(|_| bad())
+        };
         match &self.material {
-            Material::P256(k) => {
-                use p256::ecdsa::signature::Verifier;
-                let sig = p256::ecdsa::Signature::from_slice(sig).map_err(|_| bad())?;
-                k.verify(msg, &sig).map_err(|_| bad())
+            Material::P256(k) => p256_verify(k, sig),
+            Material::Dual(d) => {
+                let classical_len = match d.classical {
+                    Classical::P256(_) => 64,
+                    Classical::P384(_) => 96,
+                };
+                if sig.len() != classical_len + MLDSA87_SIG_LEN {
+                    return Err(bad());
+                }
+                let (c_sig, m_sig) = sig.split_at(classical_len);
+                match &d.classical {
+                    Classical::P256(k) => p256_verify(k, c_sig)?,
+                    Classical::P384(k) => {
+                        use p384::ecdsa::signature::Verifier;
+                        let c_sig = p384::ecdsa::Signature::from_slice(c_sig).map_err(|_| bad())?;
+                        k.verify(msg, &c_sig).map_err(|_| bad())?;
+                    }
+                }
+                let m_sig = ml_dsa::EncodedSignature::<ml_dsa::MlDsa87>::try_from(m_sig)
+                    .map_err(|_| bad())?;
+                let m_sig = ml_dsa::Signature::<ml_dsa::MlDsa87>::decode(&m_sig).ok_or_else(bad)?;
+                if d.mldsa87.verify_with_context(msg, &[], &m_sig) {
+                    Ok(())
+                } else {
+                    Err(bad())
+                }
             }
             Material::Ed25519(k) => {
                 let sig: [u8; 64] = sig.try_into().map_err(|_| bad())?;
@@ -373,7 +631,7 @@ impl PublicKey {
                     .map_err(|_| bad())
             }
             Material::Rsa(_) | Material::P384(_) | Material::X25519(_) => Err(Error::Crypto(
-                "only P-256 and Ed25519 keys sign protocol messages".into(),
+                "only P-256, Ed25519 and dual keys sign protocol messages".into(),
             )),
         }
     }
@@ -508,5 +766,195 @@ mod tests {
         assert!(Role::Sign.allows(Algorithm::Ed25519));
         assert!(!Role::Encrypt.allows(Algorithm::Ed25519));
         assert!(Role::Auth.allows(Algorithm::Rsa4096));
+        for role in [Role::Sign, Role::Auth, Role::Encrypt, Role::Attest] {
+            assert!(!role.allows(Algorithm::P256MlDsa87), "{role:?}");
+            assert!(!role.allows(Algorithm::P384MlDsa87), "{role:?}");
+        }
+        assert_eq!(
+            Algorithm::parse("p256+mldsa87").unwrap(),
+            Algorithm::P256MlDsa87
+        );
+        assert_eq!(
+            Algorithm::parse("p384+mldsa87").unwrap(),
+            Algorithm::P384MlDsa87
+        );
+        assert!(Algorithm::P384MlDsa87.is_dual() && !Algorithm::P384.is_dual());
+    }
+
+    /// Both dual shapes: (key, algorithm, classical SPKI length, classical signature length).
+    fn duals() -> Vec<(crate::signing::SoftwareKey, Algorithm, usize, usize)> {
+        use crate::signing::SoftwareKey;
+        vec![
+            (
+                SoftwareKey::generate_dual_p256(),
+                Algorithm::P256MlDsa87,
+                P256_SPKI_LEN,
+                64,
+            ),
+            (
+                SoftwareKey::generate_dual(),
+                Algorithm::P384MlDsa87,
+                P384_SPKI_LEN,
+                96,
+            ),
+        ]
+    }
+
+    #[test]
+    fn dual_key_encoding() {
+        for (k, alg, c_len, _) in duals() {
+            let pk = k.public_key();
+            assert_eq!(pk.algorithm(), alg);
+            assert_eq!(pk.spki().len(), c_len + MLDSA87_SPKI_LEN);
+            assert_eq!(pk.fingerprint(), &Fingerprint::of_spki(pk.spki()));
+            // The first half is the classical SPKI, the second the ML-DSA-87 SPKI (absent
+            // parameters).
+            let (c, m) = pk.spki().split_at(c_len);
+            let single = if c_len == P256_SPKI_LEN {
+                Algorithm::P256
+            } else {
+                Algorithm::P384
+            };
+            assert_eq!(PublicKey::from_spki(c).unwrap().algorithm(), single);
+            assert_eq!(
+                hex::encode(&m[..22]),
+                "30820a3230 0b0609608648016503040313 03820a2100".replace(' ', "")
+            );
+            assert_eq!(PublicKey::from_spki(pk.spki()).unwrap(), pk);
+            let (point, raw) = pk.dual_parts().unwrap();
+            assert_eq!(
+                (point.len(), raw.len()),
+                (
+                    if c_len == P256_SPKI_LEN { 65 } else { 97 },
+                    MLDSA87_PUBLIC_LEN
+                )
+            );
+            assert_eq!(PublicKey::dual_from_parts(&point, &raw).unwrap(), pk);
+            assert!(PublicKey::dual_from_parts(&point[1..], &raw).is_err());
+            assert!(PublicKey::dual_from_parts(&point[..point.len() - 1], &raw).is_err());
+            assert!(PublicKey::dual_from_parts(&point, &raw[1..]).is_err());
+        }
+        assert_eq!(DUAL_P256_KEY_LEN, 2_705);
+        assert_eq!(DUAL_P384_KEY_LEN, 2_734);
+    }
+
+    #[test]
+    fn dual_key_rejects_other_shapes() {
+        for (k, _, c_len, _) in duals() {
+            let pk = k.public_key();
+            let (c, m) = pk.spki().split_at(c_len);
+            // A standalone ML-DSA-87 key is not a protocol key.
+            assert!(PublicKey::from_spki(m).is_err());
+            // The halves in the wrong order are not a dual key.
+            let swapped = [m, c].concat();
+            assert!(PublicKey::from_spki(&swapped).is_err());
+            // The classical half replaced by any other algorithm of the same length is refused.
+            let ed = crate::signing::SoftwareKey::generate_ed25519().public_key();
+            let mut other = ed.spki().to_vec();
+            other.resize(c_len, 0);
+            assert!(PublicKey::from_spki(&[&other[..], m].concat()).is_err());
+            // ML-DSA-65's OID in place of ML-DSA-87's.
+            let mut wrong_oid = pk.spki().to_vec();
+            wrong_oid[c_len + 16] = 0x12;
+            assert!(PublicKey::from_spki(&wrong_oid).is_err());
+            // Trailing or missing bytes.
+            assert!(PublicKey::from_spki(&[pk.spki(), &[0]].concat()).is_err());
+            assert!(PublicKey::from_spki(&pk.spki()[..pk.spki().len() - 1]).is_err());
+        }
+    }
+
+    #[test]
+    fn dual_curves_cannot_be_mixed() {
+        // A P-384 SPKI where the P-256 length is expected can't occur (lengths differ), so build
+        // a P-256-length dual key whose first half claims P-384 by its OID: refused.
+        let k = crate::signing::SoftwareKey::generate_dual_p256().public_key();
+        let mut bad = k.spki().to_vec();
+        // The curve OID's last byte: prime256v1 ...03 01 07 -> anything else.
+        let pos = bad
+            .windows(3)
+            .position(|w| w == [0x03, 0x01, 0x07])
+            .unwrap();
+        bad[pos + 2] = 0x08;
+        assert!(PublicKey::from_spki(&bad).is_err());
+        // A P-384 dual signature never verifies under a P-256 dual key, and vice versa.
+        let p256 = crate::signing::SoftwareKey::generate_dual_p256();
+        let p384 = crate::signing::SoftwareKey::generate_dual();
+        let s256 = p256.sign(b"msg");
+        let s384 = p384.sign(b"msg");
+        assert!(p256
+            .public_key()
+            .verify_message(b"msg", s384.as_bytes())
+            .is_err());
+        assert!(p384
+            .public_key()
+            .verify_message(b"msg", s256.as_bytes())
+            .is_err());
+    }
+
+    #[test]
+    fn dual_signatures_need_both_halves() {
+        for (k, _, _, c_sig) in duals() {
+            let pk = k.public_key();
+            let sig = k.sign(b"msg").into_bytes();
+            assert_eq!(sig.len(), c_sig + MLDSA87_SIG_LEN);
+            pk.verify_message(b"msg", &sig).unwrap();
+            assert!(pk.verify_message(b"msG", &sig).is_err());
+            // Either half broken fails the whole signature.
+            for i in [5, c_sig + 5, sig.len() - 1] {
+                let mut bad = sig.clone();
+                bad[i] ^= 1;
+                assert!(pk.verify_message(b"msg", &bad).is_err(), "byte {i}");
+            }
+            // Halves from another dual key of the same shape, or only the classical half, are
+            // refused.
+            let other = if c_sig == 64 {
+                crate::signing::SoftwareKey::generate_dual_p256()
+            } else {
+                crate::signing::SoftwareKey::generate_dual()
+            };
+            let sig2 = other.sign(b"msg").into_bytes();
+            let mixed = [&sig[..c_sig], &sig2[c_sig..]].concat();
+            assert!(pk.verify_message(b"msg", &mixed).is_err());
+            assert!(pk.verify_message(b"msg", &sig[..c_sig]).is_err());
+        }
+        // The P-256 half of a dual key, taken alone as a P-256 key: the dual signature is
+        // refused (wrong length) and only its first 64 bytes verify, as plain P-256 would.
+        let k = crate::signing::SoftwareKey::generate_dual_p256();
+        let sig = k.sign(b"msg").into_bytes();
+        let (point, _) = k.public_key().dual_parts().unwrap();
+        let p256 = {
+            use p256::pkcs8::EncodePublicKey;
+            let v = p256::ecdsa::VerifyingKey::from_sec1_bytes(&point).unwrap();
+            PublicKey::from_spki(v.to_public_key_der().unwrap().as_bytes()).unwrap()
+        };
+        assert!(p256.verify_message(b"msg", &sig).is_err());
+        p256.verify_message(b"msg", &sig[..64]).unwrap();
+    }
+
+    #[test]
+    fn signature_lengths() {
+        assert!(Signature::from_bytes(vec![0; 64]).is_ok());
+        assert!(Signature::from_bytes(vec![0; DUAL_P256_SIG_LEN]).is_ok());
+        assert!(Signature::from_bytes(vec![0; DUAL_P384_SIG_LEN]).is_ok());
+        for n in [
+            0,
+            63,
+            65,
+            96,
+            MLDSA87_SIG_LEN,
+            DUAL_P256_SIG_LEN + 1,
+            DUAL_P384_SIG_LEN + 1,
+        ] {
+            assert!(Signature::from_bytes(vec![0; n]).is_err(), "{n}");
+        }
+    }
+
+    #[test]
+    fn require_dual_refuses_single_keys() {
+        for (k, _, _, _) in duals() {
+            require_dual(&k.public_key(), "client").unwrap();
+        }
+        let p = crate::signing::SoftwareKey::generate_p256().public_key();
+        assert!(require_dual(&p, "client").is_err());
     }
 }

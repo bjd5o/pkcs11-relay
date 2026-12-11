@@ -31,9 +31,11 @@ expect_rv() {
 # Also wait for B's and C's keys: an approver that registers after the provider fetched the
 # relay's key list stays invisible until that list goes stale (30 s), and the refusal checks
 # below would fail with "key not found" instead of their return code.
-listed() { p11 --token-label "$1" -O 2>/dev/null | grep -q "$2"; }
+listed() { p11 --token-label "$1" -O 2>/dev/null | grep -qE "$2"; }
+# An object ID as pkcs11-tool prints it: hex ("ID: 07", OpenSC 0.26) or "ID: 7 (0x07)" (0.27).
+id_re() { printf 'ID: *(%s|%d \\(0x%s\\))$\n' "$1" "0x$1" "$1"; }
 i=0
-until listed softcard-a "label: *sign-ec" && listed softcard-b "ID: *07" && listed softcard-c "ID: *08"; do
+until listed softcard-a "label: *sign-ec" && listed softcard-b "$(id_re 07)" && listed softcard-c "$(id_re 08)"; do
   i=$((i + 1)); [ $i -gt 90 ] && { fail "pairing and discovery"; exit 1; }
   sleep 1
 done
@@ -44,7 +46,7 @@ p11 -L >"$W/slots" 2>&1
 check "pkcs11-tool -L lists one slot per manifest token" sh -c "grep -c 'token label *: softcard-' $W/slots | grep -qx 3"
 p11 --token-label softcard-a -O >"$W/objs" 2>&1
 check "-O lists the slot's keys with manifest labels" sh -c "for l in openbao-unseal sign-ec sign-rsa auth-ec auth-rsa; do grep -q \"label: *\$l\$\" $W/objs || exit 1; done"
-check "-O shows manifest IDs (sign-ec = 02)" grep -q "ID: *02" "$W/objs"
+check "-O shows manifest IDs (sign-ec = 02)" grep -qE "$(id_re 02)" "$W/objs"
 check "no attest key, no key the client was not approved for" sh -c "! grep -qE 'label: *(attest|unapproved)\$' $W/objs"
 
 # Public keys, read through the provider.

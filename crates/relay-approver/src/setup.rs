@@ -78,10 +78,16 @@ impl Default for SetupOptions {
 /// Fetch `GET /v1/relay-ca.pem` with certificate verification off, and return it only if it
 /// matches the pin (wire-format §11.2): the pin from the signed link decides, not the network.
 fn fetch_pinned_ca(relay: &str, pin: &[u8; 32]) -> Result<String> {
-    use ureq::tls::TlsConfig;
+    use ureq::tls::{TlsConfig, TlsProvider};
+    // Verification is off, but the key exchange is still the relay link's (wire-format §8).
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(relay_core::tls::provider())
+        .disable_verification(true)
+        .build();
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
-            .tls_config(TlsConfig::builder().disable_verification(true).build())
+            .tls_config(tls)
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(15)))
             .max_redirects(0)
@@ -109,8 +115,15 @@ fn fetch_pinned_ca(relay: &str, pin: &[u8; 32]) -> Result<String> {
 /// Look the signer up at the keyserver. Returns the identity and, if it served the same key, its
 /// copy (for the revocation and expiry check).
 pub fn lookup_identity(keyserver: &str, fingerprint: &str) -> (Identity, Option<Vec<u8>>) {
+    use ureq::tls::{TlsConfig, TlsProvider};
+    // A third party: the aws-lc-rs defaults, not the relay link's group.
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(relay_core::tls::outbound_provider())
+        .build();
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
+            .tls_config(tls)
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(10)))
             .max_redirects(0)
@@ -179,7 +192,7 @@ pub fn preview(link: &str, now: u64, opts: &SetupOptions) -> Result<Preview> {
         None => None,
     };
     // 4. The signer key over the pinned connection.
-    let throwaway = Arc::new(relay_core::signing::SoftwareKey::generate_p256());
+    let throwaway = Arc::new(relay_core::signing::SoftwareKey::generate_dual());
     let rc = RelayClient::new(&l.relay, ca_pem.as_deref().map(str::as_bytes), throwaway)?;
     let r = rc.call("GET", "/v1/manifest-signer.asc", b"", "application/json")?;
     if !r.ok() {

@@ -17,8 +17,8 @@ trap 'git -C "$root" worktree remove --force "$wt" 2>/dev/null || true' EXIT
 git -C "$root" worktree add --quiet --detach "$wt" "refs/tags/$tag"
 cd "$wt"
 deploy/release/gh-release.sh check-tag "$tag" >/dev/null
-# The Rust version CI uses: mise.toml's, which follows the flake (sync-rust).
-RUSTUP_TOOLCHAIN=$(sed -n 's/^rust = { version = "\([^"]*\)".*/\1/p' mise.toml)
+# The Rust version CI uses: RUSTUP_TOOLCHAIN in the project Flox environment.
+RUSTUP_TOOLCHAIN=$(sed -n 's/^RUSTUP_TOOLCHAIN = "\([^"]*\)"$/\1/p' .flox/env/manifest.toml)
 export RUSTUP_TOOLCHAIN
 deploy/macos/build-provider.sh
 deploy/macos/notarize.sh dist/librelay_pkcs11-aarch64-apple-darwin.dylib

@@ -44,8 +44,13 @@ final class SimEndToEnd: XCTestCase {
         let pinField = app.secureTextFields["pin"]
         XCTAssertTrue(pinField.waitForExistence(timeout: 10))
         type(pin, into: pinField)
+        dismissKeyboard(app)
         app.buttons["enroll"].tap()
-        XCTAssertTrue(element(app, "attestation-valid").waitForExistence(timeout: 60), "enrolled")
+        if !element(app, "attestation-valid").waitForExistence(timeout: 60) {
+            // Show what the app shows instead (an error, usually).
+            XCTFail("not enrolled:\n\(app.debugDescription)")
+            return
+        }
 
         // Approve the client's pairing for the unseal key.
         app.tabBars.buttons["Requests"].tap()
@@ -62,6 +67,7 @@ final class SimEndToEnd: XCTestCase {
         }
         XCTAssertTrue(pairingPin.waitForExistence(timeout: 10))
         type(pin, into: pairingPin)
+        dismissKeyboard(app)
         let approvePairing = app.buttons["approve-pairing"]
         for _ in 0..<3 where !approvePairing.isHittable {
             app.swipeUp()
@@ -81,6 +87,7 @@ final class SimEndToEnd: XCTestCase {
         }
         XCTAssertTrue(pin2.waitForExistence(timeout: 10))
         type(pin, into: pin2)
+        dismissKeyboard(app)
         let approve = app.buttons["approve"]
         for _ in 0..<3 where !approve.isHittable {
             app.swipeUp()
@@ -102,6 +109,16 @@ final class SimEndToEnd: XCTestCase {
             }
         }
         field.typeText(text)
+    }
+
+    // With the software keyboard up (CI's simulators; a Mac's hardware keyboard hides it), the
+    // keyboard's Done bar sits over the button below the PIN field and takes its tap.
+    private func dismissKeyboard(_ app: XCUIApplication) {
+        let done = app.toolbars.buttons["Done"].firstMatch
+        if app.keyboards.count > 0, done.exists {
+            done.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "keyboard dismissed")
+        }
     }
 
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {

@@ -356,7 +356,7 @@ mod tests {
     #[test]
     fn a_client_revoked_in_the_manifest_sees_slots_without_keys() {
         let sign = SoftwareKey::generate_p256().public_key();
-        let me = SoftwareKey::generate_ed25519().public_key();
+        let me = SoftwareKey::generate_dual().public_key();
         let draft = |revoked: Vec<Fingerprint>| ManifestDraft {
             version: 1,
             issued_at: 1,
@@ -377,7 +377,7 @@ mod tests {
         let reachable = vec![sign.fingerprint().clone()];
         let ok = visible_slots(&m(draft(vec![])), me.fingerprint(), &reachable);
         assert_eq!((ok.len(), ok[0].keys.len()), (1, 1));
-        let other = SoftwareKey::generate_ed25519().public_key();
+        let other = SoftwareKey::generate_dual().public_key();
         let not_me = visible_slots(
             &m(draft(vec![other.fingerprint().clone()])),
             me.fingerprint(),

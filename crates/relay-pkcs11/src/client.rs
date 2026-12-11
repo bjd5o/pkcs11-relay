@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use relay_core::relay_auth::AuthHeaders;
-use relay_core::signing::SoftwareKey;
+use relay_core::signing::DeviceSigner;
 
 pub fn now() -> u64 {
     std::time::SystemTime::now()
@@ -28,9 +28,12 @@ impl Reply {
     }
 }
 
+/// The relay link: TLS 1.3 with SecP384r1MLKEM1024 only (wire-format §8).
 fn agent(ca_pem: Option<&[u8]>, timeout: Duration) -> Result<ureq::Agent, String> {
-    use ureq::tls::{PemItem, RootCerts, TlsConfig};
-    let mut tls = TlsConfig::builder();
+    use ureq::tls::{PemItem, RootCerts, TlsConfig, TlsProvider};
+    let mut tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(relay_core::tls::provider());
     if let Some(pem) = ca_pem {
         let mut certs = Vec::new();
         for item in ureq::tls::parse_pem(pem) {
@@ -55,11 +58,15 @@ fn agent(ca_pem: Option<&[u8]>, timeout: Duration) -> Result<ureq::Agent, String
 pub struct RelayClient {
     base: String,
     agent: ureq::Agent,
-    key: Arc<SoftwareKey>,
+    key: Arc<dyn DeviceSigner>,
 }
 
 impl RelayClient {
-    pub fn new(base: &str, ca_pem: Option<&[u8]>, key: Arc<SoftwareKey>) -> Result<Self, String> {
+    pub fn new(
+        base: &str,
+        ca_pem: Option<&[u8]>,
+        key: Arc<dyn DeviceSigner>,
+    ) -> Result<Self, String> {
         Ok(RelayClient {
             base: base.trim_end_matches('/').to_string(),
             agent: agent(ca_pem, Duration::from_secs(40))?,
@@ -67,8 +74,8 @@ impl RelayClient {
         })
     }
 
-    pub fn key(&self) -> &SoftwareKey {
-        &self.key
+    pub fn key(&self) -> &dyn DeviceSigner {
+        &*self.key
     }
 
     fn call(
@@ -78,7 +85,8 @@ impl RelayClient {
         body: &[u8],
         content_type: &str,
     ) -> Result<Reply, String> {
-        let h = AuthHeaders::sign(&self.key, method, path, body, now());
+        let h = AuthHeaders::sign_with(&*self.key, method, path, body, now())
+            .map_err(|e| format!("signing {method} {path}: {e}"))?;
         let url = format!("{}{}", self.base, path);
         let mut resp = match method {
             "GET" => {

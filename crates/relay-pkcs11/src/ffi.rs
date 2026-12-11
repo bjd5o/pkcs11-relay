@@ -12,6 +12,13 @@ use relay_core::{Mechanism, Op};
 use zeroize::Zeroizing;
 
 use crate::ffi_stubs::*;
+
+/// The Secure Enclave shim's calls (Apple targets only).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub(crate) mod enclave;
+/// POSIX calls std lacks (the client key file's owner check).
+#[cfg(unix)]
+pub(crate) mod unix;
 use crate::provider::{
     mechanism_info, mechanisms_for, rv, AesOp, Attr, Operation, Provider, Rv, SecretObject,
 };

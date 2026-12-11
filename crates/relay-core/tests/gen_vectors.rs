@@ -1,14 +1,16 @@
 //! Regenerates the golden vectors. Not part of the normal test run:
 //!
-//!     cargo test -p relay-core --test gen_vectors -- --ignored
+//!     cargo test -p relay-core --test gen_vectors -- --ignored --test-threads=1
 //!     crates/relay-core/tests/vectors/pgp/make.sh
 //!
-//! Regenerating replaces every key and vector; commit the result together.
+//! Regenerating replaces every key and vector; commit the result together. Run the generators
+//! one at a time: `generate` rewrites the fixture keys the others sign with.
 
 mod common;
 
 use common::*;
 use relay_core::attestation::UnsignedAttestation;
+use relay_core::keys::Signature;
 use relay_core::request::UnsignedRequest;
 use relay_core::response::{Reason, UnsignedResponse};
 use relay_core::{Mechanism, Op, Role};
@@ -241,9 +243,12 @@ fn attestation_vectors(fx: &Fx) {
         NOW,
         "AttestationUnknownSigner",
     );
-    let mut sig = good.sig;
+    let mut sig = good.sig.clone().into_bytes();
     sig[10] ^= 1;
-    let bad = good.fields.clone().with_signature(sig);
+    let bad = good
+        .fields
+        .clone()
+        .with_signature(Signature::from_bytes(sig).unwrap());
     a(
         "bad-signature",
         "names the attest key but the signature does not verify",
@@ -687,9 +692,12 @@ fn generate_client_grants() {
         NOW,
         "GrantInvalid",
     );
-    let mut sig = good.sig;
+    let mut sig = good.sig.clone().into_bytes();
     sig[10] ^= 1;
-    let bad = good.fields.clone().with_signature(sig);
+    let bad = good
+        .fields
+        .clone()
+        .with_signature(Signature::from_bytes(sig).unwrap());
     w(
         "bad-signature",
         "one bit of the signature flipped",
@@ -699,7 +707,7 @@ fn generate_client_grants() {
     );
     let mut changed = good.fields.clone();
     changed.seq = 2;
-    let changed = changed.with_signature(good.sig);
+    let changed = changed.with_signature(good.sig.clone());
     w(
         "field-changed-after-signing",
         "seq changed after signing",
@@ -827,12 +835,15 @@ fn generate_client_grants() {
         rev_by(&fx.sign, 1).bytes(),
         "RevocationInvalid",
     );
-    let mut sig = rev.sig;
+    let mut sig = rev.sig.clone().into_bytes();
     sig[0] ^= 1;
     r(
         "bad-signature",
         "one bit of the signature flipped",
-        rev.fields.clone().with_signature(sig).bytes(),
+        rev.fields
+            .clone()
+            .with_signature(Signature::from_bytes(sig).unwrap())
+            .bytes(),
         "RevocationInvalid",
     );
     let mut m = decode_map(rev.bytes()).unwrap();

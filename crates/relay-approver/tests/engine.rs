@@ -62,7 +62,7 @@ fn fixture_with_grant(window: u64, grant_window: u64) -> Fx {
         ..Default::default()
     };
     let manifest = Manifest::from_json_unverified(&draft.to_json().unwrap()).unwrap();
-    let client = SoftwareKey::generate_ed25519();
+    let client = SoftwareKey::generate_dual();
     let engine = Engine::new(
         EngineConfig {
             device_id: "phone".into(),
@@ -71,7 +71,7 @@ fn fixture_with_grant(window: u64, grant_window: u64) -> Fx {
             renew_attestation: true,
         },
         manifest.clone(),
-        Arc::new(SoftwareKey::generate_p256()),
+        Arc::new(SoftwareKey::generate_dual()),
     );
     let found = engine.discover(&mut card).unwrap();
     assert_eq!(
@@ -320,7 +320,7 @@ fn an_expired_attestation_is_kept_and_renewed_by_the_next_approval() {
 fn pairing_code_is_derived_not_trusted() {
     let mut f = fixture(86_400);
     let b64 = base64::engine::general_purpose::STANDARD;
-    let newcomer = SoftwareKey::generate_ed25519().public_key();
+    let newcomer = SoftwareKey::generate_dual().public_key();
     let code = relay_core::pairing::pairing_code(newcomer.spki());
     let p = serde_json::json!({
         "client_id": "laptop",
@@ -421,7 +421,7 @@ fn registration_lists_operable_keys_without_the_attest_key() {
     assert!(r.get("auth_key").is_none());
 
     // A separate relay-auth key, vouched for once by the device key.
-    let auth = SoftwareKey::generate_p256().public_key();
+    let auth = SoftwareKey::generate_dual().public_key();
     let b = f.engine.bind_auth_key(&auth).unwrap();
     relay_core::relay_auth::verify_auth_key_binding(
         &f.engine.device_key(),
@@ -445,7 +445,7 @@ impl DeviceSigner for Broken {
     fn public_key(&self) -> PublicKey {
         self.0.public_key()
     }
-    fn sign_message(&self, _msg: &[u8]) -> Result<[u8; 64], String> {
+    fn sign_message(&self, _msg: &[u8]) -> Result<relay_core::keys::Signature, String> {
         Ok(self.0.sign(b"something else"))
     }
 }
@@ -456,7 +456,7 @@ fn a_bad_device_signature_is_caught() {
     let broken = Engine::new(
         f.engine.config().clone(),
         f.manifest.clone(),
-        Arc::new(Broken(SoftwareKey::generate_p256())),
+        Arc::new(Broken(SoftwareKey::generate_dual())),
     );
     broken.discover(&mut f.card).unwrap();
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -520,7 +520,7 @@ fn discovery_reports_an_attest_key_attested_on_another_card() {
             renew_attestation: true,
         },
         manifest,
-        Arc::new(SoftwareKey::generate_p256()),
+        Arc::new(SoftwareKey::generate_dual()),
     );
     assert_eq!(engine.discover(&mut card).unwrap().len(), 1);
     let report = engine.last_discovery();
@@ -685,7 +685,7 @@ fn a_new_device_accepts_an_existing_client_with_its_first_approval() {
             renew_attestation: true,
         },
         f.manifest.clone(),
-        Arc::new(SoftwareKey::generate_p256()),
+        Arc::new(SoftwareKey::generate_dual()),
     );
     other.discover(&mut f.card).unwrap();
     other.attest(&mut f.card, PIN, NOW, NOW + 86_400).unwrap();
@@ -750,7 +750,7 @@ fn a_new_device_accepts_an_existing_client_with_its_first_approval() {
     let again = Engine::new(
         other.config().clone(),
         f.manifest.clone(),
-        Arc::new(SoftwareKey::generate_p256()),
+        Arc::new(SoftwareKey::generate_dual()),
     );
     again.restore_grants(&grants, &revs, NOW + 7);
     assert!(again.client_list(NOW + 7)[0].accepted);
@@ -786,7 +786,7 @@ fn sequence_numbers_never_go_back() {
     let other = Engine::new(
         f.engine.config().clone(),
         f.manifest.clone(),
-        Arc::new(SoftwareKey::generate_p256()),
+        Arc::new(SoftwareKey::generate_dual()),
     );
     other.discover(&mut f.card).unwrap();
     assert!(other
@@ -814,7 +814,7 @@ fn rejection_reasons_for_grants() {
     let (req, _) = f.request("sign2", NOW + 1);
     assert_eq!(rejected(&f, &req, NOW + 1).0, Reason::KeyNotGranted);
     // A client with no grant.
-    let stranger = SoftwareKey::generate_ed25519();
+    let stranger = SoftwareKey::generate_dual();
     let key = f.manifest.keys.iter().find(|k| k.label == "sign").unwrap();
     let u = UnsignedRequest::new(
         "laptop",

@@ -20,8 +20,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The Rust version comes from mise.toml, which follows the flake's nixpkgs (sync-rust).
-      - run: echo "RUST=$(sed -n 's/^rust = { version = \"\([^\"]*\)\".*/\1/p' mise.toml)" >> "$GITHUB_ENV"
+      # The Rust version is RUSTUP_TOOLCHAIN in the project Flox environment.
+      - run: echo "RUST=$(sed -n 's/^RUSTUP_TOOLCHAIN = \"\([^\"]*\)\"$/\1/p' .flox/env/manifest.toml)" >> "$GITHUB_ENV"
       # JavaScript actions cannot run inside Alpine containers on arm64 runners, so checkout
       # and upload run on the host and only the build runs in the image.
       - name: build in rust:${{ env.RUST }}-${{ matrix.image }}

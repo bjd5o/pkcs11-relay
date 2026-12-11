@@ -9,7 +9,7 @@
 use crate::attestation::check_id;
 use crate::cbor::{self, Fields, MapBuilder};
 use crate::error::{Error, Result};
-use crate::keys::{Fingerprint, PublicKey, Role};
+use crate::keys::{Fingerprint, PublicKey, Role, Signature};
 use crate::manifest::{Manifest, MAX_CLIENT_GRANT_WINDOW, MIN_CLIENT_GRANT_WINDOW};
 
 pub const GRANT_CONTEXT: &str = "relay-pkcs11/client-grant/v1";
@@ -94,6 +94,7 @@ impl UnsignedGrant {
     ) -> Result<Self> {
         check_id(client_id)?;
         check_id(approved_by)?;
+        crate::keys::require_dual(&client_key, "client")?;
         if keys.is_empty() || keys.len() > MAX_GRANT_KEYS {
             return Err(Error::Decode(format!(
                 "a grant lists 1-{MAX_GRANT_KEYS} keys"
@@ -156,9 +157,9 @@ impl UnsignedGrant {
         cbor::signed_bytes(GRANT_CONTEXT, &self.map().encode())
     }
 
-    /// Attach a 64-byte `r || s` signature and encode the grant.
-    pub fn with_signature(self, sig: [u8; 64]) -> ClientGrant {
-        let bytes = self.map().bytes("sig", &sig).encode();
+    /// Attach a signature and encode the grant.
+    pub fn with_signature(self, sig: Signature) -> ClientGrant {
+        let bytes = self.map().bytes("sig", sig.as_bytes()).encode();
         ClientGrant {
             fields: self,
             sig,
@@ -171,7 +172,7 @@ impl UnsignedGrant {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientGrant {
     pub fields: UnsignedGrant,
-    pub sig: [u8; 64],
+    pub sig: Signature,
     bytes: Vec<u8>,
 }
 
@@ -186,7 +187,7 @@ impl ClientGrant {
         let mut f = Fields::new(cbor::decode_map(bytes)?);
         f.version()?;
         let seq = f.uint("seq")?;
-        let sig = f.fixed::<64>("sig")?;
+        let sig = Signature::from_bytes(f.bytes("sig")?)?;
         let keys = f
             .text_array("keys")?
             .iter()
@@ -247,7 +248,7 @@ fn verify_grant_signature(bytes: &[u8], manifest: &Manifest) -> Result<ClientGra
         .ok_or_else(|| invalid("not signed by a manifest attest key"))?;
     attest
         .public_key
-        .verify_message(&g.fields.to_be_signed(), &g.sig)
+        .verify_message(&g.fields.to_be_signed(), g.sig.as_bytes())
         .map_err(|_| invalid("signature does not verify"))?;
     if g.fields.window_secs > manifest.max_client_grant_window_secs {
         return Err(invalid(format!(
@@ -333,8 +334,8 @@ impl UnsignedRevocation {
         cbor::signed_bytes(REVOCATION_CONTEXT, &self.map().encode())
     }
 
-    pub fn with_signature(self, sig: [u8; 64]) -> ClientRevocation {
-        let bytes = self.map().bytes("sig", &sig).encode();
+    pub fn with_signature(self, sig: Signature) -> ClientRevocation {
+        let bytes = self.map().bytes("sig", sig.as_bytes()).encode();
         ClientRevocation {
             fields: self,
             sig,
@@ -347,7 +348,7 @@ impl UnsignedRevocation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientRevocation {
     pub fields: UnsignedRevocation,
-    pub sig: [u8; 64],
+    pub sig: Signature,
     bytes: Vec<u8>,
 }
 
@@ -360,7 +361,7 @@ impl ClientRevocation {
         let mut f = Fields::new(cbor::decode_map(bytes)?);
         f.version()?;
         let seq = f.uint("seq")?;
-        let sig = f.fixed::<64>("sig")?;
+        let sig = Signature::from_bytes(f.bytes("sig")?)?;
         let issued_at = f.uint("issued_at")?;
         let client_key = PublicKey::from_spki(&f.bytes("client_key")?)?;
         let attest_key_fingerprint = Fingerprint::parse(&f.text("attest_key_fingerprint")?)?;
@@ -393,7 +394,7 @@ pub fn verify_client_revocation(bytes: &[u8], manifest: &Manifest) -> Result<Cli
         .ok_or_else(|| bad("not signed by a manifest attest key".into()))?;
     attest
         .public_key
-        .verify_message(&r.fields.to_be_signed(), &r.sig)
+        .verify_message(&r.fields.to_be_signed(), r.sig.as_bytes())
         .map_err(|_| bad("signature does not verify".into()))?;
     Ok(r)
 }
@@ -410,7 +411,7 @@ mod tests {
     fn grant(keys: Vec<Fingerprint>, seq: u64) -> Result<UnsignedGrant> {
         UnsignedGrant::new(
             "openbao-pi5",
-            SoftwareKey::generate_ed25519().public_key(),
+            SoftwareKey::generate_dual().public_key(),
             keys,
             seq,
             3_600,
@@ -428,6 +429,14 @@ mod tests {
         assert!(grant(vec![fp(1), fp(1)], 1).is_err());
         assert!(grant(vec![], 1).is_err());
         assert!(grant(vec![fp(1)], 0).is_err());
+        // Client keys are dual.
+        for single in [
+            SoftwareKey::generate_ed25519().public_key(),
+            SoftwareKey::generate_p256().public_key(),
+        ] {
+            let r = UnsignedGrant::new("c", single, vec![fp(1)], 1, 3_600, 1_000, "d", fp(9));
+            assert!(matches!(r, Err(Error::InvalidKey(_))));
+        }
     }
 
     #[test]
@@ -439,7 +448,8 @@ mod tests {
         let back = ClientGrant::decode(signed.bytes()).unwrap();
         assert_eq!(back.fields, g);
         assert_eq!(back.bytes(), signed.bytes());
-        assert!(signed.bytes().len() < 1_024);
+        // A dual client key is 2 705 or 2 734 bytes.
+        assert!(signed.bytes().len() < 4_096);
         assert!(g
             .to_be_signed()
             .starts_with(b"relay-pkcs11/client-grant/v1\0"));

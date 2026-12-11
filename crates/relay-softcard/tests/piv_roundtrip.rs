@@ -158,7 +158,7 @@ fn attestation_signed_on_card_verifies() {
     let mut f = fixture();
     piv::verify_pin(&mut f.card, PIN).unwrap();
     let attest = key(&f.manifest, "attest").fingerprint.clone();
-    let device = SoftwareKey::generate_p256();
+    let device = SoftwareKey::generate_dual();
     let st = UnsignedAttestation::new("test-device", device.public_key(), 10_000, 20_000, attest)
         .unwrap();
     let st = piv::sign_attestation(&mut f.card, slot(0x95), st).unwrap();

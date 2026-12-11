@@ -120,6 +120,14 @@ final class TokenSession: TKTokenSession, TKTokenSessionDelegate {
                 throw TKError(.communicationError)
             }
             result = try Keys.perform(req)
+        case .enclaveDual:
+            do {
+                Log.write("ext", "P12 dual enclave: \(try DualKeys.signBoth(.extensionKey, context: nil))")
+            } catch {
+                Log.write("ext", "P12 dual enclave FAILED: \(error.localizedDescription)")
+                throw TKError(.communicationError)
+            }
+            result = try Keys.perform(req)
         case .enclave:
             do {
                 Log.write("ext", "enclave: \(try Keys.tryEnclaveKey())")

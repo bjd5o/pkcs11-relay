@@ -83,6 +83,28 @@ Setup: **Make Secure Enclave client key** in CTKProto; the log must say `[app] e
 - C, after a restart, before the first unlock: expected to be unavailable; not worth testing by hand unless something else needs it.
 - If it fails: a software key in the same group, as the prototype's other keys.
 
+### P11: dual Enclave device keys behind one Face ID (`docs/pqc-plan.md`, prototype 0(a))
+Needs iOS/macOS 26. Tap **P11: dual Enclave keys with one Face ID** in CTKProto. It makes a Secure Enclave P-256 key and a Secure Enclave ML-DSA-87 key, both with `.privateKeyUsage` + `.biometryCurrentSet` and `WhenUnlockedThisDeviceOnly`, as the approver's device key would be. It evaluates one `LAContext` and signs with both keys twice through that context.
+- Pass: **exactly one** Face ID prompt; `[app] P11 one Face ID, ok: both signed and verified …` and `P11 same context again, ok …`; then `P11 unevaluated context refused, as expected`.
+- Note the two sign times in the log (ML-DSA-87 took about 18 ms on the Mac).
+
+### P12: dual Enclave client keys used from the extension (prototype 0(b), P10 for the dual keys)
+Needs iOS/macOS 26. Setup: tap **P12: make dual Enclave keys for the extension**; the log must say `[app] P12 keys made …` and `[app] P12 from the app, ok …`. Both keys carry `.privateKeyUsage` only, with `AfterFirstUnlockThisDeviceOnly`. Their wrapped blobs are generic-password items in the shared keychain group. Mode `enclaveDual`. Each call signs a test message with both keys inside the extension, checks them, then answers with the software key.
+- A, in front: sign from CTKCaller. Pass: `[ext] P12 dual enclave: ok …`, no Face ID prompt, `sign ok`.
+- B, locked: **Run after delay**, lock the phone, wait, unlock, read the log. Pass: the `[ext] P12 dual enclave: ok` line's time falls while it was locked.
+- If either fails, stop: the keychain extension design depends on it (decisions, 2026-12-06).
+
+### P13: a Secure Enclave P-384 key (spike, 2026-12-07)
+Apple documents P-256 only for the Secure Enclave, and DTS calls anything else unsupported (developer.apple.com/forums/thread/694855), yet `SecKeyCreateRandomKey` accepts 384 bits with the Enclave token. If the key is real, the classical half of dual keys could move from P-256 to P-384 (`docs/pqc-plan.md`, "Warning: the P-256 fallback"). Tap **P13: Secure Enclave P-384 probe** (`Shared/P384Probe.swift`; on the Mac, `prototypes/pqc/se-p384/run.sh` runs the same code). No Face ID; non-permanent keys only.
+- Cases: Enclave P-256 (control), Enclave P-384 bare (the forum's shape), Enclave P-384 with `.privateKeyUsage`, software P-384 (control).
+- Pass for each Enclave P-384 case: `token=com.apple.setoken sizeInBits=384`; `public key: 97 bytes (P-384)`; `private export: refused`; `CryptoKit P-384 verifies=true`; `ecdh ok: 48-byte secret, matches CryptoKit=true`; `blob: … reloaded key signs … =true`. The software control must say `private export: SUCCEEDED`.
+- Record the sign times: an Enclave key should be clearly slower than the software one.
+
+### P14: Enclave P-384 + ML-DSA-87 behind one Face ID (spike, 2026-12-07)
+P11 with the classical half on P-384. Tap **P14: Enclave P-384 + ML-DSA-87 with one Face ID** (on the Mac, `prototypes/pqc/se-p384/run.sh bio` asks for Touch ID). Both Enclave keys carry `.privateKeyUsage` + `.biometryCurrentSet` and `WhenUnlockedThisDeviceOnly`. The P-384 key is a `SecKey` reloaded from its `toid` blob with `kSecUseAuthenticationContext`; the ML-DSA-87 key is CryptoKit's. Blobs stay in memory.
+- Pass: **exactly one** Face ID prompt; `P14 one Face ID, ok: both signed and verified …` and `P14 same context again, ok …`; then `P14 P-384 unevaluated context refused, as expected` and the same for ML-DSA-87.
+- Fail: a second prompt, or an unevaluated context that signs.
+
 ## Results
 
 | Check | iPhone | iPad | Mac | Notes |
@@ -98,6 +120,10 @@ Setup: **Make Secure Enclave client key** in CTKProto; the log must say `[app] e
 | P9 iOS 26 NFC | Not working here, cause unknown | – | – | Stopped 2026-11-23; no card read, nothing registered |
 | P6b held connection | Pass: 90 s, three runs | | | Throwaway pinned server, Wi-Fi; not rustls |
 | P10 Enclave client key | Pass, in front and locked | | | Brian's report; log not kept here |
+| P11 dual Enclave keys, one Face ID | Pass (2026-12-07) | – | | `docs/pqc-plan.md` 0(a). Both keys signed twice through one evaluated context; an unevaluated one was refused ("User interaction required"). Blobs 569 + 3 102 B; sign 6–9 ms (P-256) + 10–21 ms (ML-DSA-87) |
+| P12 dual Enclave keys from the extension | Pass, in front and locked (2026-12-07) | | | 0(b). `with-cert`, message-X962 SHA-256; the extension signed with both keys, no prompt. Blobs 324 + 2 857 B; sign 7–8 ms + 29–31 ms |
+| P13 Enclave P-384 | Pass (2026-12-07, iOS 27.2.1, iPhone16,1) | | Pass (2026-12-07, macOS 27.0.1, arm64) | iPhone: same as the Mac, including the same blob sizes; median sign 10.8 ms vs 4.7 ms Enclave P-256 and 0.25 ms software P-384; key creation about 260 ms vs 137 ms Enclave P-256 and 8 ms software. Mac: both Enclave P-384 cases report the Enclave token and 384 bits, refuse private export (OSStatus -4), give a 97-byte public key, sign (CryptoKit's P-384 verifier agrees) and do ECDH (matches CryptoKit). The `toid` blob (318 B bare, 358 B with `.privateKeyUsage`) reloads with `SecKeyCreateWithData` and signs. Median sign 10.7 ms vs 4.6 ms Enclave P-256 and 2.9 ms software P-384. Unsupported by Apple; `toid` is undocumented |
+| P14 Enclave P-384 + ML-DSA-87, one Face ID | Pass (2026-12-07) | | Not run | Brian's report; log not kept here. One Face ID signed with both keys; an unevaluated context was refused |
 
 ### Mac, 2026-11-23 (macOS 27.0.1, no YubiKey attached)
 

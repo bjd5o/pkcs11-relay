@@ -3,9 +3,10 @@
 # apps/apple/build-provider-xcframework.sh (SampleSigner).
 name: RelayApprover
 options:
+  # 26: Secure Enclave ML-DSA-87 (the approver's dual keys and RelayPKCS11's client key).
   deploymentTarget:
-    iOS: "17.0"
-    macOS: "14.0"
+    iOS: "26.0"
+    macOS: "26.0"
   createIntermediateGroups: true
 configFiles:
   Debug: Config/Base.xcconfig

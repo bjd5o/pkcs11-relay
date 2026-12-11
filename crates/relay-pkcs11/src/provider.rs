@@ -3,12 +3,11 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use cryptoki_sys::*;
 use relay_core::request::{RequestContext, UnsignedRequest};
 use relay_core::seal::ReplyKey;
-use relay_core::signing::SoftwareKey;
 use relay_core::{
     verify_response, Algorithm, Error, Manifest, ManifestKey, ManifestSigner, Mechanism, Op,
     Outcome, Role,
@@ -70,6 +69,8 @@ impl Object {
             Algorithm::P256 | Algorithm::P384 => CKK_EC,
             Algorithm::X25519 => CKK_EC_MONTGOMERY,
             Algorithm::Ed25519 => CKK_EC_EDWARDS,
+            // `Role::allows` keeps dual keys out of manifests, so no object has one.
+            Algorithm::P256MlDsa87 | Algorithm::P384MlDsa87 => CKK_VENDOR_DEFINED,
         };
         let v = match t {
             CKA_CLASS => ulong(if self.public {
@@ -215,57 +216,12 @@ pub struct Provider {
     next_object: AtomicU64,
 }
 
-fn load_or_create_client_key(path: &std::path::Path) -> Result<SoftwareKey, String> {
-    match std::fs::read_to_string(path) {
-        Ok(pem) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Ok(m) = std::fs::metadata(path) {
-                    if m.permissions().mode() & 0o077 != 0 {
-                        log::warn(&format!(
-                            "{} is readable by others; it should be mode 0600",
-                            path.display()
-                        ));
-                    }
-                }
-            }
-            SoftwareKey::from_pkcs8_pem(&pem).map_err(|e| format!("client key: {e}"))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // First run: generate the identity key that pairing will register.
-            let key = SoftwareKey::generate_ed25519();
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            let pem = key.to_pkcs8_pem().map_err(|e| e.to_string())?;
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            use std::io::Write;
-            opts.open(path)
-                .and_then(|mut f| f.write_all(pem.as_bytes()))
-                .map_err(|e| format!("writing {}: {e}", path.display()))?;
-            log::warn(&format!(
-                "generated a new client identity key at {}",
-                path.display()
-            ));
-            Ok(key)
-        }
-        Err(e) => Err(format!("reading {}: {e}", path.display())),
-    }
-}
-
 impl Provider {
     pub fn new(cfg: Config) -> Result<Self, String> {
         let signer_bytes = std::fs::read(&cfg.manifest_signer)
             .map_err(|e| format!("{}: {e}", cfg.manifest_signer.display()))?;
         let signer = ManifestSigner::from_bytes(&signer_bytes).map_err(|e| e.to_string())?;
-        let key = Arc::new(load_or_create_client_key(&cfg.client_key)?);
+        let key = crate::client_key::load_or_create(&cfg.client_key)?;
         let ca = match &cfg.relay_ca_file {
             Some(p) => Some(std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?),
             None => None,
@@ -382,9 +338,14 @@ impl Provider {
             deadline,
         )
         .map_err(|e| rv(&e))?;
-        let req = u
-            .clone()
-            .with_signature(self.relay.key().sign(&u.to_be_signed()));
+        let req = u.clone().with_signature(
+            relay_core::signing::sign_checked(self.relay.key(), &u.to_be_signed()).map_err(
+                |e| {
+                    log::error(&format!("signing the request: {e}"));
+                    relay_core::error::ckr::DEVICE_ERROR as Rv
+                },
+            )?,
+        );
         let id = hex::encode(req.fields.req_id);
         log::info(&format!(
             "request {id}: {} with {} on {}",

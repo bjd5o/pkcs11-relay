@@ -1,6 +1,6 @@
 # Relay keys in the system keychain (CryptoTokenKit extension)
 
-Status: **decisions taken by Brian on 2026-11-20** (see Decisions); the spec changes still need writing and approving. It changes the spec (see "Spec changes"), so it needs Brian's approval before any code. Only the prototype (`prototypes/ctk`) is built; its results of 2026-11-23 are in "Prototype results", and what they changed is marked **(prototype)**. Brian confirmed the ones under Decisions dated 2026-11-23; the rest are Claude's proposals.
+Status: **decisions taken by Brian on 2026-11-20 and 2026-11-23** (see Decisions); the spec and wire-format text was approved on 2026-11-23. Where this file and the spec differ, the spec decides. Only the prototype (`prototypes/ctk`) is built; its results of 2026-11-23 are in "Prototype results", and what they changed is marked **(prototype)**. Brian confirmed the ones under Decisions dated 2026-11-23; those that went into the spec were approved with it.
 
 ## Goal
 
@@ -78,7 +78,7 @@ Not tested at all: key-exchange calls. iOS 26's NFC smart-card slots (P9) didn't
 
 ### The extension is a client
 
-- **Identity.** At setup the app creates the extension's client identity key: a Secure Enclave P-256 key in a keychain access group shared with the extension, usable without a biometric (approval is the gate, as for the provider's key file; on the iPhone the extension signed with such a key, made by the app, in front and while locked **(prototype)**) and accessible after first unlock (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), so background callers work while the device is locked. Client id `<device-id>-keychain`.
+- **Identity.** At setup the app creates the extension's client identity key: a Secure Enclave P-256 key in a keychain access group shared with the extension, usable without a biometric (approval is the gate, as for the provider's key file; on the iPhone the extension signed with such a key, made by the app, in front and while locked **(prototype)**) and accessible after first unlock (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), so background callers work while the device is locked. Client id `<device-id>-keychain`, so a device id over 55 characters can't turn the extension on.
 - **Pairing.** The extension's key pairs through the relay like any client (`POST /v1/clients/pending`). The code comparison is what stops a relay from swapping in its own key, so the app does it automatically and more strictly than a person can: it reads the extension's public key from the shared keychain, where it created it, and requires the pending pairing's key to equal it exactly. Then the person chooses keys and window and the YubiKey signs the grant, as for any pairing. Other approvers accept the client with its first request there, as for any client.
 - **Shared code.** The provider's client logic (building and signing the request, the one-time reply key, waiting, verifying the response, opening the sealed result) moves from `relay-pkcs11` into a new `relay-client` crate with no C ABI, used by `relay-pkcs11` and by a new `Client` object in `relay-ffi`. The extension links `RelayFFI` (one Rust static library per binary; the app and the extension are separate binaries). No verification is reimplemented.
 - **Request context.** CryptoTokenKit doesn't tell the extension which app called it. The extension sends `host` = this device's name, `consumer` = `keychain`, and `purpose` = a setting, default "Keychain on <device name>". The approval screen says the calling app is unknown.
@@ -135,7 +135,7 @@ A new optional manifest field, signed with everything else:
 
 | Field | Example | Meaning |
 | --- | --- | --- |
-| `keys[].certificates` | `["MIIC…", "MIIB…"]` | Optional, on `sign`, `auth` and `encrypt` keys only. DER X.509 certificates, base64: the leaf first, whose SubjectPublicKeyInfo must equal `keys[].public_key`, then any intermediates. At most 4, each at most 8 KiB |
+| `keys[].certificates` | `["MIIC…", "MIIB…"]` | Optional, on `sign`, `auth` and `encrypt` keys only. DER X.509 certificates, base64: the leaf first, whose SubjectPublicKeyInfo must equal `keys[].public_key`, then any intermediates. At most 4, each at most 2 KiB (so a full manifest stays under 1 MiB) |
 
 Certificates are issued by Brian's own CA (or any CA) outside this system. Two levels of checking, neither of which decides trust (that stays with whoever relies on the certificate):
 
@@ -259,6 +259,7 @@ Approval fatigue gets worse: Mail alone asks on a timer while a signed message i
 | Notifications on the Mac (2026-11-23) | The app posts them, so it must be running; if it isn't, the request expires |
 | Mail's draft signatures (2026-11-23) | Accepted for now: each draft autosave asks for its own approval, and nothing is designed around it |
 | The Mac gate step (2026-11-23) | A real `ssh` login with hw-auth through `ssh-keychain`'s Secure Key route, with the `sk-ecdsa` line on the gate's test server, plus a denial. Everyday `ssh` uses the PKCS#11 provider and the plain ECDSA line |
+| `accepts_digest` after the prototype (2026-11-23) | Keep it in the first build, although Mail and `ssh` turned out not to need it on a `sign` key |
 | Inverting the hand-off (the extension runs the card operation) | Not for now: the extension can't reach an NFC YubiKey, would need the PIN on iOS, and would need an approval gate other callers can't race. Kept as a later option for USB on the Mac (Still open) |
 
 ## Still open
@@ -269,6 +270,8 @@ Approval fatigue gets worse: Mail alone asks on a timer while a signed message i
 - **A local route inside the extension**, without the app hand-off, and the inverted variant where the extension runs the card operation and the app never sees a result: on the Mac, Face ID from inside the extension worked in Brian's own experiment, USB smart cards may be reachable from it, and the system PIN prompt may supply the PIN. It would remove the app switch for USB on the Mac. Each approval would have to be single-use and bound to its request, since the extension can't tell its callers apart. Later, once the hand-off works everywhere.
 - **Falling back to the relay** when a local request isn't answered, or a "send to another approver" button: not for now.
 - **Returning to the calling app on iOS** automatically: no public API exists. The private one is ruled out.
+- **Approver rate limits.** The spec has each approver enforce a per-client limit; no code does (2026-11-23). Local requests never pass the relay's limits, so build it in this phase.
+- **Pairing the extension off the relay's allowed networks** isn't possible (`POST /v1/clients/pending`).
 - **Why a Mac notification posted by the extension doesn't open the app**: `usernoted` couldn't match its source to a launchable app, in every logged click, including with a single registered build.
 - **iOS 26 NFC smart-card slots** (`createNFCSlot`, `TKSmartCardTokenRegistrationManager`): the system may be able to drive NFC, and perhaps the PIN, itself. That would reopen the inverted hand-off and the system PIN prompt. Tried on 2026-11-23 (P9): the slot opened without an error and the system removed it within 2 to 3 s, each time, before any card was detected. Cause unknown, so this says nothing about whether it can work. Not pursued further for now; the app's own NFC path stays.
 - **Before the first unlock after a restart**, the extension's keys and files are unavailable. Untested; it should fail fast.

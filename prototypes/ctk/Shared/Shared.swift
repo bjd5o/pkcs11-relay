@@ -42,6 +42,9 @@ enum Mode: String, Codable, CaseIterable, Identifiable {
     /// The client identity key: sign a test message with a Secure Enclave key the app made, from the
     /// extension and with no biometric, then answer with the software key.
     case enclave
+    /// P12: as `enclave`, with the dual CryptoKit Enclave keys (P-256 + ML-DSA-87) whose blobs
+    /// the app stored in the shared keychain group.
+    case enclaveDual
     /// P6: one request held open by longpoll-server.py for "Wait" seconds, then answer.
     case longpoll
     var id: String { rawValue }

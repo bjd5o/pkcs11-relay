@@ -48,7 +48,7 @@ fn b64(s: &str) -> Vec<u8> {
 
 #[tokio::test]
 async fn apns_requests_are_authenticated_content_free_and_their_answers_handled() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    relay_core::tls::install_outbound_default();
     let seen = Seen::default();
     let app = Router::new()
         .route("/3/device/{token}", post(device))
