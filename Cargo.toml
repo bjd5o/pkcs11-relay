@@ -38,8 +38,8 @@ ciborium = "=0.2.2"
 p256 = { version = "=0.14.0", features = ["ecdsa", "pkcs8", "ecdh"] }
 ed25519-dalek = { version = "=3.0.0", features = ["pkcs8", "pem", "rand_core"] }
 # `mlkem` (approved 2026-12-06, docs/pqc-plan.md): MLKEM1024-P384 result sealing.
-hpke = { version = "=0.15.1", default-features = false, features = ["alloc", "getrandom", "nistp", "aes", "mlkem"] }
-sha2 = "=0.11.1"
+hpke = { version = "=0.15.2", default-features = false, features = ["alloc", "getrandom", "nistp", "aes", "mlkem"] }
+sha2 = "=0.11.3"
 # `pqc` (approved 2026-12-06 for RFC 9980 manifest signers) is left off: in 0.21.1 it needs
 # ml-kem 0.2 on a kem 0.3 pre-release, which can't coexist with hpke's ml-kem 0.3 (kem 0.3.0).
 pgp = "=0.21.1"
@@ -48,16 +48,16 @@ ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "p
 
 # Approved 2026-11-15 for milestone 1.
 rsa = { version = "=0.10.0", features = ["hazmat", "pkcs1v15"] }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
-zeroize = { version = "=1.9.1", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+zeroize = { version = "=1.9.2", features = ["derive"] }
 rand_core = "=0.10.1"
-getrandom = { version = "=0.4.3", features = ["sys_rng"] }
+getrandom = { version = "=0.4.4", features = ["sys_rng"] }
 thiserror = "=2.0.21"
 hex = "=0.4.3"
 base64 = "=0.23.1"
 data-encoding = "=2.11.1"
-x509-cert = { version = "=0.3.0", features = ["builder"] }
+x509-cert = { version = "=0.3.1", features = ["builder"] }
 # Approved 2026-11-17 (hardware attestation): X.509 path validation for YubiKey attestation
 # chains. Already in the provider and iOS trees through rustls.
 rustls-webpki = { version = "=0.103.17", default-features = false, features = ["std", "aws-lc-rs"] }
@@ -75,15 +75,15 @@ axum = { version = "=0.8.9", features = ["ws"] }
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
 # 0.8: sqlx 0.9 needs rustc 1.94 (chosen when Rust was pinned at 1.93); upgrade deliberately.
 sqlx = { version = "=0.8.6", default-features = false, features = ["runtime-tokio", "sqlite"] }
-clap = { version = "=4.6.7", features = ["derive", "env"] }
-toml = "=1.2.1"
+clap = { version = "=4.6.10", features = ["derive", "env"] }
+toml = "=1.2.3"
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["json", "env-filter"] }
 # aws-lc-rs rather than ring (decisions 2026-12-06): SecP384r1MLKEM1024 needs its ML-KEM.
 # This reverses the earlier choice of ring for C-toolchain-free static musl builds.
 # http2: approved 2026-11-18 for APNs (h2 was already in the tree through hyper).
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "http2"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
 tokio-tungstenite = { version = "=0.30.0", features = ["rustls-tls-webpki-roots"] }
 # Approved 2026-11-15 for ECC encryption and P-384 signing.
 p384 = { version = "=0.14.0", features = ["ecdsa", "pkcs8", "ecdh"] }
@@ -109,7 +109,7 @@ uniffi = "=0.32.2"
 axum-server = { version = "=0.9.2", features = ["tls-rustls-no-provider"] }
 cryptoki-sys = "=0.5.0"
 # rustls-webpki-roots: the public roots when no relay CA is set (it was in the old default set).
-ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 
 # Approved 2026-11-19 for milestone 7: the provider's host name on macOS and iPadOS, which
