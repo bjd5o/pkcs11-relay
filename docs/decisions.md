@@ -462,3 +462,12 @@ Open questions for Brian, before algorithm 31 joins the signer key floor:
 - **Hash rule.** The A.4 signature uses SHA3-512, and RFC 9980 has ML-DSA composites sign with SHA3. The rule of 2026-12-06 allows only SHA-384 and SHA-512, so it needs SHA3-512 for algorithm 31. The likely change is SHA3-512 for algorithm 31 only, with classical signers keeping SHA-2.
 - **Pre-release Ed448.** rPGP main uses `ed448-goldilocks` 0.14.0-pre.15 (with `x448` 0.14.0-pre.12 and `sha1-checked` 0.11.0-rc.0). Ed448 signers and the Ed448 half of algorithm 31 would verify on a pre-release crate.
 Not done: `pgp` stays at `=0.21.1` with `pqc` off. A path or git dependency fits neither the pinning rule nor Dependabot review. When a release includes #573, the upgrade is the two fixes above, `pqc` on, algorithm 31 on the key floor under whatever hash rule Brian chooses, the A.4 sample checked in as a vector with refusal cases, and updated `pqc` comments in the root `Cargo.toml`.
+
+## 2026-12-12: pgp 0.22.0 merged; the RFC 9980 entry's 0.21.1 is out of date
+
+Context: Dependabot's cargo-major PR #11 (merged 2026-12-12) moved `pgp` from `=0.21.1` to `=0.22.0`, with qrcode 0.15, sqlx 0.9 and uniffi 0.33. The entry above says `pgp` stays at `=0.21.1`.
+Update (not a new decision):
+- `pgp` is now `=0.22.0`, `pqc` still off. 0.22.0 is still on `ml-kem` 0.2.1, so the conflict with `hpke` that deferred RFC 9980 (2026-12-06) remains, and RFC 9980 still waits for a release with rpgp/rpgp#573.
+- Of the two fixes the entry lists for that upgrade, `signer.rs` (`ExpirationDuration::as_secs` is `None` for no expiry) is done in #11, with unchanged behavior. The `manifest.rs` RNG change is not: 0.22.0 still uses `rand` 0.8, so `rand_core_06::OsRng` and the `rand_core_06` workspace dependency stay until a release with #573.
+- Two 0.22.0 changes touch our checks: when a signature has more than one key expiration subpacket the last one now counts (it was the first), and `verify_bindings` (used by `verify_manifest`) now requires a primary-key self-signature. The current vectors pass; Brian decided no new vector is needed for duplicate expiration subpackets.
+- sqlx 0.9 takes only SQL it can see is static (`SqlSafeStr`); the relay's queries are all `&'static str`, so no `AssertSqlSafe` is used.
