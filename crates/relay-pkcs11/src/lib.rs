@@ -12,7 +12,6 @@
 
 pub mod client_key;
 pub mod config;
-pub mod discovery;
 #[allow(unsafe_code)]
 pub mod ffi;
 #[allow(unsafe_code)]

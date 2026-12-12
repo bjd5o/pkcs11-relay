@@ -2,20 +2,38 @@
 //! which manifest keys are reachable. Both are cached on disk, so a restart during an outage
 //! still finds its keys.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use relay_core::{
-    verify_manifest, Fingerprint, Manifest, ManifestKey, ManifestSigner, PublicKey, Role,
+    verify_manifest, Fingerprint, HardwarePolicy, Manifest, ManifestKey, ManifestSigner, PublicKey,
+    Role,
 };
 use serde::{Deserialize, Serialize};
 
-use relay_client::relay::{fetch, RelayClient};
+use crate::relay::{fetch, RelayClient};
+use crate::Log;
 
-use crate::config::Config;
-use crate::log;
-use crate::provider::now;
+/// What discovery needs from the client's configuration.
+#[derive(Debug, Clone)]
+pub struct ClientConfig {
+    /// `https://relay.example:8443`
+    pub relay_url: String,
+    /// PEM trust anchors for the relay, read again at each manifest fetch from the relay.
+    pub relay_ca_file: Option<PathBuf>,
+    /// `https://…/manifest.json` or `file://`; the signature is at the same URL plus `.asc`.
+    pub manifest_url: String,
+    /// The cached manifest; its signature sits beside it with `.asc`, and the relay's key list
+    /// in `relay-keys.json` in the same directory.
+    pub manifest_cache: PathBuf,
+    pub client_id: String,
+    /// The host name sent with a pairing registration.
+    pub host: String,
+    pub skew_secs: u64,
+    pub keys_cache_secs: u64,
+    pub manifest_refresh_secs: u64,
+    pub policy: HardwarePolicy,
+}
 
 #[derive(Serialize, Deserialize)]
 struct KeysCache {
@@ -37,8 +55,6 @@ pub struct Discovery {
     pairing_logged: bool,
     /// Whether "this client is revoked in the manifest" was logged (once per process).
     revoked_logged: bool,
-    /// Stable object handles for the life of the process: (fingerprint, is_public) -> handle.
-    handles: HashMap<(Fingerprint, bool), u64>,
 }
 
 fn sig_path(p: &Path) -> PathBuf {
@@ -47,11 +63,11 @@ fn sig_path(p: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-fn keys_cache_path(cfg: &Config) -> PathBuf {
+fn keys_cache_path(cfg: &ClientConfig) -> PathBuf {
     cfg.manifest_cache.with_file_name("relay-keys.json")
 }
 
-fn write_atomic(path: &Path, data: &[u8]) {
+fn write_atomic(path: &Path, data: &[u8], log: &dyn Log) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -60,14 +76,14 @@ fn write_atomic(path: &Path, data: &[u8]) {
         .and_then(|_| std::fs::rename(&tmp, path))
         .is_err()
     {
-        log::warn(&format!("could not write cache {}", path.display()));
+        log.warn(&format!("could not write cache {}", path.display()));
     }
 }
 
 impl Discovery {
-    /// Load the on-disk caches, re-verifying the cached manifest exactly as a fetched one.
-    pub fn load(cfg: &Config, signer: &ManifestSigner) -> Self {
-        let t = now();
+    /// Load the on-disk caches, re-verifying the cached manifest exactly as a fetched one at
+    /// time `t`.
+    pub fn load(cfg: &ClientConfig, signer: &ManifestSigner, t: u64, log: &dyn Log) -> Self {
         let manifest = match (
             std::fs::read(&cfg.manifest_cache),
             std::fs::read(sig_path(&cfg.manifest_cache)),
@@ -76,7 +92,7 @@ impl Discovery {
                 match verify_manifest(&b, &s, signer, &cfg.policy, None, t, cfg.skew_secs) {
                     Ok(m) => Some(m),
                     Err(e) => {
-                        log::warn(&format!("cached manifest rejected: {e}"));
+                        log.warn(&format!("cached manifest rejected: {e}"));
                         None
                     }
                 }
@@ -101,7 +117,6 @@ impl Discovery {
             keys,
             pairing_logged: false,
             revoked_logged: false,
-            handles: HashMap::new(),
         }
     }
 
@@ -111,10 +126,16 @@ impl Discovery {
 
     /// Refetch the manifest if due. On failure keep a valid cached copy (Failure handling:
     /// "Manifest signature invalid, rolled back or expired").
-    fn refresh_manifest(&mut self, cfg: &Config, signer: &ManifestSigner, t: u64) {
+    fn refresh_manifest(
+        &mut self,
+        cfg: &ClientConfig,
+        signer: &ManifestSigner,
+        log: &dyn Log,
+        t: u64,
+    ) {
         if let Some(m) = &self.manifest {
             if m.check_fresh(t, cfg.skew_secs).is_err() {
-                log::warn("cached manifest expired");
+                log.warn("cached manifest expired");
                 self.manifest = None;
             }
         }
@@ -150,21 +171,21 @@ impl Discovery {
             ) {
                 Ok(m) => {
                     if self.manifest.as_ref().map(|c| c.bytes()) != Some(m.bytes()) {
-                        write_atomic(&cfg.manifest_cache, m.bytes());
-                        write_atomic(&sig_path(&cfg.manifest_cache), &sig);
-                        log::info(&format!("manifest version {} verified", m.version));
+                        write_atomic(&cfg.manifest_cache, m.bytes(), log);
+                        write_atomic(&sig_path(&cfg.manifest_cache), &sig, log);
+                        log.info(&format!("manifest version {} verified", m.version));
                     }
                     self.manifest = Some(m);
                 }
-                Err(e) => log::warn(&format!("fetched manifest rejected ({}): {e}", e.kind())),
+                Err(e) => log.warn(&format!("fetched manifest rejected ({}): {e}", e.kind())),
             },
-            Err(e) => log::warn(&format!("manifest unreachable: {e}")),
+            Err(e) => log.warn(&format!("manifest unreachable: {e}")),
         }
     }
 
     /// Refetch the relay's key list if the cached one is stale. On failure keep it until it
     /// expires (Failure handling: "Relay unreachable during discovery").
-    fn refresh_keys(&mut self, cfg: &Config, relay: &RelayClient, t: u64) {
+    fn refresh_keys(&mut self, cfg: &ClientConfig, relay: &RelayClient, t: u64) {
         let fresh = self
             .keys
             .as_ref()
@@ -192,6 +213,7 @@ impl Discovery {
                 write_atomic(
                     &keys_cache_path(cfg),
                     &serde_json::to_vec(&cache).expect("json"),
+                    relay.log(),
                 );
                 self.keys = Some((fps, t));
             }
@@ -199,59 +221,63 @@ impl Discovery {
                 self.keys = None;
                 self.pair(cfg, relay);
             }
-            Ok(r) => log::warn(&format!(
+            Ok(r) => relay.log().warn(&format!(
                 "relay key list: HTTP {} {}",
                 r.status,
                 r.error_kind()
             )),
-            Err(e) => log::warn(&format!("relay unreachable during discovery: {e}")),
+            Err(e) => relay
+                .log()
+                .warn(&format!("relay unreachable during discovery: {e}")),
         }
         if let Some((_, at)) = &self.keys {
             if t.saturating_sub(*at) > cfg.keys_cache_secs {
-                log::warn("cached relay key list expired");
+                relay.log().warn("cached relay key list expired");
                 self.keys = None;
             }
         }
     }
 
     /// Client pairing from the provider side: register as pending and log the code.
-    fn pair(&mut self, cfg: &Config, relay: &RelayClient) {
+    fn pair(&mut self, cfg: &ClientConfig, relay: &RelayClient) {
         let spki = relay.key().public_key().spki().to_vec();
         let code = relay_core::pairing::pairing_code(&spki);
-        let host = host_name(cfg);
         let body = serde_json::json!({
             "client_id": cfg.client_id,
             "public_key": base64::engine::general_purpose::STANDARD.encode(&spki),
-            "host": host,
+            "host": cfg.host,
         });
         match relay.post_json("/v1/clients/pending", &body) {
             Ok(r) if r.status == 202 || r.status == 200 => {
                 if !self.pairing_logged {
-                    log::warn(&format!(
+                    relay.log().warn(&format!(
                         "client {} is not paired yet. Pairing code: {code}. Compare it in the approver app and approve; operations fail until then.",
                         cfg.client_id
                     ));
                     self.pairing_logged = true;
                 }
             }
-            Ok(r) => log::warn(&format!(
+            Ok(r) => relay.log().warn(&format!(
                 "pairing registration refused: HTTP {} {}",
                 r.status,
                 r.error_kind()
             )),
-            Err(e) => log::warn(&format!("pairing registration failed: {e}")),
+            Err(e) => relay
+                .log()
+                .warn(&format!("pairing registration failed: {e}")),
         }
     }
 
-    /// Refresh as needed and return the slots.
+    /// Refresh as needed at time `t` and return the slots.
     pub fn slots(
         &mut self,
-        cfg: &Config,
+        cfg: &ClientConfig,
         signer: &ManifestSigner,
         relay: &RelayClient,
+        t: u64,
     ) -> Vec<SlotView> {
-        let t = now();
-        self.refresh_manifest(cfg, signer, t);
+        let log = relay.log();
+        self.refresh_manifest(cfg, signer, log, t);
         let Some(m) = self.manifest.as_ref() else {
             return Vec::new();
         };
@@ -260,7 +286,7 @@ impl Discovery {
         let own = relay.key().public_key();
         if m.client_revoked(own.fingerprint()) {
             if !self.revoked_logged {
-                log::warn(&format!(
+                log.warn(&format!(
                     "this client's key {} is in the manifest's revoked_clients: no keys are offered",
                     own.fingerprint()
                 ));
@@ -275,12 +301,6 @@ impl Discovery {
             return Vec::new();
         };
         visible_slots(m, own.fingerprint(), reachable)
-    }
-
-    /// The handle for a key's private (`false`) or public (`true`) object.
-    pub fn handle(&mut self, fp: &Fingerprint, public: bool) -> u64 {
-        let next = self.handles.len() as u64 + 1;
-        *self.handles.entry((fp.clone(), public)).or_insert(next)
     }
 }
 
@@ -307,51 +327,11 @@ fn visible_slots(m: &Manifest, own: &Fingerprint, reachable: &[Fingerprint]) -> 
         .collect()
 }
 
-pub fn host_name(cfg: &Config) -> String {
-    if let Some(h) = &cfg.host {
-        return h.clone();
-    }
-    let system = gethostname::gethostname();
-    let files = ["/proc/sys/kernel/hostname", "/etc/hostname"]
-        .into_iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok());
-    std::iter::once(system.to_string_lossy().into_owned())
-        .chain(files)
-        .chain(std::env::var("HOSTNAME").ok())
-        .map(|h| h.trim().chars().take(255).collect::<String>())
-        .find(|h| !h.is_empty())
-        .unwrap_or_else(|| "unknown".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use relay_core::manifest::{DraftKey, ManifestDraft};
     use relay_core::signing::SoftwareKey;
-
-    fn config(host: Option<&str>) -> Config {
-        let mut text = String::from(
-            "relay_url = \"https://relay.test\"\nmanifest_url = \"file:///m.json\"\n\
-             manifest_signer = \"/s.asc\"\nmanifest_cache = \"/c\"\nclient_id = \"c1\"\n\
-             client_key = \"/k.pem\"\n",
-        );
-        if let Some(h) = host {
-            text.push_str(&format!("host = \"{h}\"\n"));
-        }
-        toml::from_str(&text).unwrap()
-    }
-
-    #[test]
-    fn the_host_name_comes_from_the_system() {
-        let h = host_name(&config(None));
-        assert!(!h.is_empty() && h != "unknown", "got {h:?}");
-        assert!(h.len() <= 255);
-    }
-
-    #[test]
-    fn the_configured_host_name_wins() {
-        assert_eq!(host_name(&config(Some("build-01"))), "build-01");
-    }
 
     /// Failure handling: "This client's own key is in the manifest's revoked_clients" → slots
     /// without keys.

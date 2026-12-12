@@ -13,6 +13,7 @@
 //!   clock or writes a log of its own.
 #![forbid(unsafe_code)]
 
+pub mod discovery;
 pub mod relay;
 
 /// Seconds since the Unix epoch, from the caller.

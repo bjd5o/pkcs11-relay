@@ -9,15 +9,16 @@ use cryptoki_sys::*;
 use relay_core::request::{RequestContext, UnsignedRequest};
 use relay_core::seal::ReplyKey;
 use relay_core::{
-    verify_response, Algorithm, Error, Manifest, ManifestKey, ManifestSigner, Mechanism, Op,
-    Outcome, Role,
+    verify_response, Algorithm, Error, Fingerprint, Manifest, ManifestKey, ManifestSigner,
+    Mechanism, Op, Outcome, Role,
 };
 use zeroize::Zeroizing;
 
+use relay_client::discovery::{ClientConfig, Discovery, SlotView};
 use relay_client::relay::RelayClient;
 
+use crate::config::host_name;
 use crate::config::Config;
-use crate::discovery::{host_name, Discovery, SlotView};
 use crate::log;
 
 pub type Rv = CK_RV;
@@ -225,9 +226,12 @@ pub struct Session {
 
 pub struct Provider {
     pub cfg: Config,
+    client_cfg: ClientConfig,
     signer: ManifestSigner,
     relay: RelayClient,
     discovery: Mutex<Discovery>,
+    /// Stable object handles for the life of the process: (fingerprint, is_public) -> handle.
+    handles: Mutex<HashMap<(Fingerprint, bool), CK_OBJECT_HANDLE>>,
     pub sessions: Mutex<HashMap<CK_SESSION_HANDLE, Session>>,
     next_session: AtomicU64,
     /// Session-object handles live above token-object handles.
@@ -251,12 +255,20 @@ impl Provider {
             std::sync::Arc::new(SystemClock),
             std::sync::Arc::new(log::ProviderLog),
         )?;
-        let discovery = Mutex::new(Discovery::load(&cfg, &signer));
+        let client_cfg = cfg.client_config();
+        let discovery = Mutex::new(Discovery::load(
+            &client_cfg,
+            &signer,
+            now(),
+            &log::ProviderLog,
+        ));
         Ok(Provider {
             cfg,
+            client_cfg,
             signer,
             relay,
             discovery,
+            handles: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             next_session: AtomicU64::new(1),
             next_object: AtomicU64::new(1 << 31),
@@ -272,7 +284,8 @@ impl Provider {
     }
 
     pub fn slots(&self) -> Vec<SlotView> {
-        self.disc().slots(&self.cfg, &self.signer, &self.relay)
+        self.disc()
+            .slots(&self.client_cfg, &self.signer, &self.relay, now())
     }
 
     /// Objects in a slot (private and public per key), with stable handles.
@@ -281,12 +294,17 @@ impl Provider {
         let Some(s) = slots.get(slot as usize) else {
             return Vec::new();
         };
-        let mut d = self.disc();
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
         s.keys
             .iter()
             .flat_map(|k| {
                 [false, true].map(|public| Object {
-                    handle: d.handle(&k.fingerprint, public),
+                    handle: {
+                        let next = handles.len() as CK_OBJECT_HANDLE + 1;
+                        *handles
+                            .entry((k.fingerprint.clone(), public))
+                            .or_insert(next)
+                    },
                     public,
                     key: k.clone(),
                 })
