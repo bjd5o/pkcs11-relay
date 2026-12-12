@@ -1,0 +1,10 @@
+{
+  "accepts_digest": false,
+  "algorithm": "p256",
+  "description": "CKM_ECDSA on a P-256 sign key without accepts_digest",
+  "expect": "MechanismInvalid",
+  "input": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "mechanism": "CKM_ECDSA",
+  "op": "sign",
+  "role": "sign"
+}

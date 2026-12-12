@@ -5,7 +5,10 @@ mod common;
 use common::*;
 use relay_core::request::{ApproverPolicy, ReplayCache};
 use relay_core::seal::ReplyKey;
-use relay_core::{verify_attestation, verify_request, verify_response, Fingerprint, Outcome};
+use relay_core::{
+    verify_attestation, verify_request, verify_response, Algorithm, Fingerprint, Mechanism, Op,
+    Outcome, Role,
+};
 use serde_json::Value;
 
 fn cases(kind: &str) -> Vec<(String, Value)> {
@@ -265,5 +268,37 @@ fn manifest_field_vectors() {
             }
         }
         assert_eq!(kind_of(r), v["expect"].as_str().unwrap(), "{name}: {desc}");
+    }
+}
+
+/// `check_operation` on signing mechanisms: `accepts_digest` and the DigestInfo rule.
+#[test]
+fn mechanism_vectors() {
+    use relay_core::mechanism::KeyUse;
+    for (name, v) in cases("mechanism") {
+        let s = |k: &str| v[k].as_str().unwrap();
+        let mech = [
+            Mechanism::Sha256RsaPkcs,
+            Mechanism::EcdsaSha256,
+            Mechanism::EcdsaSha384,
+            Mechanism::RsaPkcs,
+            Mechanism::Ecdsa,
+            Mechanism::Eddsa,
+        ]
+        .into_iter()
+        .find(|m| m.name() == s("mechanism"))
+        .unwrap();
+        let key = KeyUse {
+            role: Role::parse(s("role")).unwrap(),
+            algorithm: Algorithm::parse(s("algorithm")).unwrap(),
+            accepts_digest: v["accepts_digest"].as_bool().unwrap(),
+        };
+        let got = kind_of(relay_core::check_operation(
+            key,
+            Op::parse(s("op")).unwrap(),
+            &mech,
+            &hx(&v, "input"),
+        ));
+        assert_eq!(got, s("expect"), "{name}: {}", s("description"));
     }
 }

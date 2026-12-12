@@ -1,0 +1,10 @@
+{
+  "accepts_digest": false,
+  "algorithm": "rsa-2048",
+  "description": "CKM_RSA_PKCS on an RSA sign key without accepts_digest",
+  "expect": "MechanismInvalid",
+  "input": "3031300d0609608648016503040201050004205a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "mechanism": "CKM_RSA_PKCS",
+  "op": "sign",
+  "role": "sign"
+}

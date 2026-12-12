@@ -1,0 +1,10 @@
+{
+  "accepts_digest": true,
+  "algorithm": "p256",
+  "description": "CKM_ECDSA with a 65-byte digest",
+  "expect": "DataLenRange",
+  "input": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "mechanism": "CKM_ECDSA",
+  "op": "sign",
+  "role": "sign"
+}

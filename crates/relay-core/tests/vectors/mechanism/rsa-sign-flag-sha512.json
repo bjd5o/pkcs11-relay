@@ -1,0 +1,10 @@
+{
+  "accepts_digest": true,
+  "algorithm": "rsa-2048",
+  "description": "CKM_RSA_PKCS on an RSA sign key with accepts_digest, a sha512 DigestInfo",
+  "expect": "ok",
+  "input": "3051300d0609608648016503040203050004405a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "mechanism": "CKM_RSA_PKCS",
+  "op": "sign",
+  "role": "sign"
+}

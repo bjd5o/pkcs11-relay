@@ -1129,3 +1129,226 @@ fn generate_manifest_fields() {
         json!({}),
     );
 }
+
+/// Only the mechanism vectors (`check_operation` on signing mechanisms: `accepts_digest` and
+/// the DigestInfo rule; wire-format §3, §9.2), leaving every other vector as is:
+///
+///     cargo test -p relay-core --test gen_vectors generate_mechanism -- --ignored
+#[test]
+#[ignore]
+fn generate_mechanism() {
+    let prefix = |alg: &str| -> Vec<u8> {
+        let p: &[u8] = match alg {
+            "sha1" => &[
+                0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04,
+                0x14,
+            ],
+            "sha256" => &relay_core::padding::SHA256_DIGEST_INFO_PREFIX,
+            "sha384" => &[
+                0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
+                0x02, 0x05, 0x00, 0x04, 0x30,
+            ],
+            "sha512" => &[
+                0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
+                0x03, 0x05, 0x00, 0x04, 0x40,
+            ],
+            _ => unreachable!(),
+        };
+        p.to_vec()
+    };
+    let di = |alg: &str, len: usize| {
+        let mut v = prefix(alg);
+        v.extend(std::iter::repeat_n(0x5a, len));
+        v
+    };
+    let c = |name: &str,
+             desc: &str,
+             role: &str,
+             algorithm: &str,
+             accepts_digest: bool,
+             mechanism: &str,
+             input: Vec<u8>,
+             expect: &str| {
+        write(
+            "mechanism",
+            name,
+            json!({
+                "description": desc,
+                "role": role,
+                "algorithm": algorithm,
+                "accepts_digest": accepts_digest,
+                "op": "sign",
+                "mechanism": mechanism,
+                "input": hex::encode(input),
+                "expect": expect,
+            }),
+        );
+    };
+    let d32 = vec![0x5a; 32];
+    c(
+        "ecdsa-sign-no-flag",
+        "CKM_ECDSA on a P-256 sign key without accepts_digest",
+        "sign",
+        "p256",
+        false,
+        "CKM_ECDSA",
+        d32.clone(),
+        "MechanismInvalid",
+    );
+    c(
+        "ecdsa-sign-flag",
+        "CKM_ECDSA on a P-256 sign key with accepts_digest",
+        "sign",
+        "p256",
+        true,
+        "CKM_ECDSA",
+        d32.clone(),
+        "ok",
+    );
+    c(
+        "ecdsa-sign-p384-flag",
+        "CKM_ECDSA on a P-384 sign key with accepts_digest, a SHA-512 digest",
+        "sign",
+        "p384",
+        true,
+        "CKM_ECDSA",
+        vec![0x5a; 64],
+        "ok",
+    );
+    c(
+        "ecdsa-sign-flag-too-long",
+        "CKM_ECDSA with a 65-byte digest",
+        "sign",
+        "p256",
+        true,
+        "CKM_ECDSA",
+        vec![0x5a; 65],
+        "DataLenRange",
+    );
+    c(
+        "message-sign-flag",
+        "the message mechanism stays with accepts_digest",
+        "sign",
+        "p256",
+        true,
+        "CKM_ECDSA_SHA256",
+        b"a release tag".to_vec(),
+        "ok",
+    );
+    c(
+        "eddsa-flag",
+        "accepts_digest adds nothing to Ed25519: CKM_ECDSA stays refused",
+        "sign",
+        "ed25519",
+        true,
+        "CKM_ECDSA",
+        d32.clone(),
+        "MechanismInvalid",
+    );
+    c(
+        "ecdsa-auth",
+        "CKM_ECDSA on an auth key needs no flag",
+        "auth",
+        "p256",
+        false,
+        "CKM_ECDSA",
+        vec![0x5a; 20],
+        "ok",
+    );
+    c(
+        "rsa-sign-no-flag",
+        "CKM_RSA_PKCS on an RSA sign key without accepts_digest",
+        "sign",
+        "rsa-2048",
+        false,
+        "CKM_RSA_PKCS",
+        di("sha256", 32),
+        "MechanismInvalid",
+    );
+    for (alg, len) in [("sha256", 32), ("sha384", 48), ("sha512", 64)] {
+        c(
+            &format!("rsa-sign-flag-{alg}"),
+            &format!("CKM_RSA_PKCS on an RSA sign key with accepts_digest, a {alg} DigestInfo"),
+            "sign",
+            "rsa-2048",
+            true,
+            "CKM_RSA_PKCS",
+            di(alg, len),
+            "ok",
+        );
+    }
+    c(
+        "rsa-sign-flag-sha1",
+        "a SHA-1 DigestInfo on a sign key",
+        "sign",
+        "rsa-2048",
+        true,
+        "CKM_RSA_PKCS",
+        di("sha1", 20),
+        "DataInvalid",
+    );
+    c(
+        "rsa-sign-flag-bare",
+        "a bare SHA-256 digest on a sign key",
+        "sign",
+        "rsa-2048",
+        true,
+        "CKM_RSA_PKCS",
+        d32.clone(),
+        "DataInvalid",
+    );
+    c(
+        "rsa-sign-flag-short",
+        "a SHA-256 DigestInfo one byte short",
+        "sign",
+        "rsa-4096",
+        true,
+        "CKM_RSA_PKCS",
+        di("sha256", 31),
+        "DataInvalid",
+    );
+    c(
+        "rsa-sign-flag-long",
+        "a SHA-256 DigestInfo with a trailing byte",
+        "sign",
+        "rsa-2048",
+        true,
+        "CKM_RSA_PKCS",
+        di("sha256", 33),
+        "DataInvalid",
+    );
+    c(
+        "rsa-sign-flag-mismatch",
+        "a SHA-384 prefix with a SHA-256-length digest",
+        "sign",
+        "rsa-2048",
+        true,
+        "CKM_RSA_PKCS",
+        di("sha384", 32),
+        "DataInvalid",
+    );
+    let mut no_null = vec![0x30, 0x2f, 0x30, 0x0b];
+    no_null.extend_from_slice(&prefix("sha256")[4..15]);
+    no_null.extend_from_slice(&[0x04, 0x20]);
+    no_null.extend_from_slice(&d32);
+    c(
+        "rsa-sign-flag-no-null",
+        "a SHA-256 DigestInfo without the NULL parameters",
+        "sign",
+        "rsa-2048",
+        true,
+        "CKM_RSA_PKCS",
+        no_null,
+        "DataInvalid",
+    );
+    c(
+        "rsa-auth-bare",
+        "CKM_RSA_PKCS on an auth key takes any input of the right length",
+        "auth",
+        "rsa-2048",
+        false,
+        "CKM_RSA_PKCS",
+        d32,
+        "ok",
+    );
+}

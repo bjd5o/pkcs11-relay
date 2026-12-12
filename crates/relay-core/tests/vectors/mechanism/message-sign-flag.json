@@ -1,0 +1,10 @@
+{
+  "accepts_digest": true,
+  "algorithm": "p256",
+  "description": "the message mechanism stays with accepts_digest",
+  "expect": "ok",
+  "input": "612072656c6561736520746167",
+  "mechanism": "CKM_ECDSA_SHA256",
+  "op": "sign",
+  "role": "sign"
+}
