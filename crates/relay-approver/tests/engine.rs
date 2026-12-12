@@ -38,6 +38,10 @@ fn fixture(window: u64) -> Fx {
 }
 
 fn fixture_with_grant(window: u64, grant_window: u64) -> Fx {
+    fixture_with(window, grant_window, Some(RateLimit::default()))
+}
+
+fn fixture_with(window: u64, grant_window: u64, rate_limit: Option<RateLimit>) -> Fx {
     let mut card = SoftCard::new(PIN);
     let attest = card.generate(slot(0x95), Algorithm::P256);
     let sign = card.generate(slot(0x9c), Algorithm::P256);
@@ -71,7 +75,7 @@ fn fixture_with_grant(window: u64, grant_window: u64) -> Fx {
             attestation_window_secs: window,
             skew_secs: 60,
             renew_attestation: true,
-            rate_limit: Some(RateLimit::default()),
+            rate_limit,
         },
         manifest.clone(),
         Arc::new(SoftwareKey::generate_dual()),
@@ -899,4 +903,96 @@ fn rejection_reasons_for_grants() {
         f.outcome(&d, &req, NOW + 7, reply),
         Outcome::Denied(Some(Reason::ClientNotGranted))
     ));
+}
+
+fn refused(f: &Fx, bytes: &[u8], at: u64) -> relay_approver::Rejection {
+    match f.engine.check_request(bytes, at).unwrap() {
+        Checked::Rejected(r) => *r,
+        Checked::Show(p) => panic!("shown: {:?}", p.req_id()),
+    }
+}
+
+/// Plan step 2, Decision 1: 4 waiting and 10 a minute per client; beyond that a signed denial
+/// with reason `policy`, logged once a minute.
+#[test]
+fn the_rate_limit_refuses_with_a_signed_policy_denial() {
+    let mut f = fixture(86_400);
+    let at = NOW + 5;
+    let mut waiting: Vec<PendingRequest> = (0..4)
+        .map(|_| f.show(&f.request("sign", at).0, at))
+        .collect();
+
+    // A fifth while four wait.
+    let (req, reply) = f.request("sign", at);
+    let r = refused(&f, &req, at);
+    assert_eq!(r.reason(), Reason::Policy);
+    assert!(r.why.contains("already waiting (limit 4)"), "{}", r.why);
+    assert!(!r.quiet, "the first refusal is logged");
+    let d = f.engine.sign_rejection(&r, at).unwrap();
+    assert!(matches!(
+        f.outcome(&d, &req, at, reply),
+        Outcome::Denied(Some(Reason::Policy))
+    ));
+    // Its id is spent: sending it again later is a replay, not a second chance.
+    let again = refused(&f, &req, at + 1);
+    assert!(again.why.contains("eplay"), "{}", again.why);
+    // More refusals within the minute are answered but not logged.
+    let r = refused(&f, &f.request("sign", at).0, at);
+    assert!(r.quiet && r.why.contains("rate limit"), "{}", r.why);
+
+    // A denial and an approval each end a wait.
+    let p = waiting.remove(0);
+    f.engine.deny(&p, at).unwrap();
+    waiting.push(f.show(&f.request("sign", at).0, at));
+    let p = waiting.remove(0);
+    assert!(f.engine.approve(&p, &mut f.card, PIN, at).unwrap().approved);
+    waiting.push(f.show(&f.request("sign", at).0, at));
+
+    // Six shown so far this minute; four more fit.
+    for p in waiting.drain(..) {
+        f.engine.deny(&p, at).unwrap();
+    }
+    for _ in 0..4 {
+        let p = f.show(&f.request("sign", at).0, at);
+        f.engine.deny(&p, at).unwrap();
+    }
+    let r = refused(&f, &f.request("sign", at).0, at);
+    assert!(r.why.contains("in the last minute (limit 10)"), "{}", r.why);
+
+    // A minute after the first were shown, the client is back.
+    let later = at + 60;
+    f.show(&f.request("sign", later).0, later);
+}
+
+#[test]
+fn an_expired_request_stops_waiting() {
+    let f = fixture(86_400);
+    // Made at NOW - 80, so they expire at NOW + 10.
+    for _ in 0..4 {
+        f.show(&f.request("sign", NOW - 80).0, NOW + 5);
+    }
+    assert!(refused(&f, &f.request("sign", NOW + 5).0, NOW + 5)
+        .why
+        .contains("already waiting"));
+    f.show(&f.request("sign", NOW + 11).0, NOW + 11);
+}
+
+#[test]
+fn requests_that_fail_other_checks_do_not_count() {
+    let f = fixture(86_400);
+    for _ in 0..20 {
+        let r = refused(&f, &f.request("elsewhere", NOW + 5).0, NOW + 5);
+        assert!(!r.why.contains("rate limit"), "{}", r.why);
+    }
+    for _ in 0..4 {
+        f.show(&f.request("sign", NOW + 5).0, NOW + 5);
+    }
+}
+
+#[test]
+fn without_a_rate_limit_nothing_is_refused() {
+    let f = fixture_with(86_400, 7 * 86_400, None);
+    for _ in 0..12 {
+        f.show(&f.request("sign", NOW + 5).0, NOW + 5);
+    }
 }
