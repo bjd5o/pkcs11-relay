@@ -6,6 +6,7 @@
 /// PKCS#11 return codes the core's failures map to. Values from the PKCS#11 v2.40 headers.
 pub mod ckr {
     pub const GENERAL_ERROR: u64 = 0x0000_0005;
+    pub const DATA_INVALID: u64 = 0x0000_0020;
     pub const DATA_LEN_RANGE: u64 = 0x0000_0021;
     pub const DEVICE_ERROR: u64 = 0x0000_0030;
     pub const FUNCTION_CANCELED: u64 = 0x0000_0050;
@@ -56,6 +57,9 @@ pub enum Error {
     ManifestExpired { valid_until: u64, now: u64 },
     #[error("manifest hardware attestation invalid: {0}")]
     HardwareAttestationInvalid(String),
+    /// A key's certificate chain failed `relayctl manifest add-certificate`'s checks.
+    #[error("certificate chain invalid: {0}")]
+    CertificateChainInvalid(String),
 
     // --- Local operation checks ---
     #[error("operation not permitted for the key's role")]
@@ -66,6 +70,10 @@ pub enum Error {
     MechanismParamInvalid,
     #[error("input length out of range")]
     DataLenRange,
+    /// `CKM_RSA_PKCS` on a `sign` key with input that isn't a SHA-256, SHA-384 or SHA-512
+    /// `DigestInfo`.
+    #[error("input is not a SHA-256, SHA-384 or SHA-512 DigestInfo")]
+    DataInvalid,
 
     // --- Attestation (row: CKR_DEVICE_ERROR) ---
     #[error("attestation invalid: {0}")]
@@ -148,8 +156,9 @@ impl Error {
             | ManifestVersionConflict { .. }
             | ManifestExpired { .. }
             | HardwareAttestationInvalid(_) => FailureRow::ManifestRejected,
+            CertificateChainInvalid(_) => FailureRow::Internal,
             KeyFunctionNotPermitted => FailureRow::RoleViolation,
-            MechanismInvalid | MechanismParamInvalid | DataLenRange => {
+            MechanismInvalid | MechanismParamInvalid | DataLenRange | DataInvalid => {
                 FailureRow::MechanismNotAllowed
             }
             AttestationInvalid(_)
@@ -193,10 +202,12 @@ impl Error {
             | ManifestVersionConflict { .. }
             | ManifestExpired { .. }
             | HardwareAttestationInvalid(_) => return None,
+            CertificateChainInvalid(_) => ckr::GENERAL_ERROR,
             KeyFunctionNotPermitted => ckr::KEY_FUNCTION_NOT_PERMITTED,
             MechanismInvalid => ckr::MECHANISM_INVALID,
             MechanismParamInvalid => ckr::MECHANISM_PARAM_INVALID,
             DataLenRange => ckr::DATA_LEN_RANGE,
+            DataInvalid => ckr::DATA_INVALID,
             RequestExpired => ckr::FUNCTION_CANCELED,
             _ => ckr::DEVICE_ERROR,
         })
@@ -212,10 +223,12 @@ impl Error {
             ManifestVersionConflict { .. } => "ManifestVersionConflict",
             ManifestExpired { .. } => "ManifestExpired",
             HardwareAttestationInvalid(_) => "HardwareAttestationInvalid",
+            CertificateChainInvalid(_) => "CertificateChainInvalid",
             KeyFunctionNotPermitted => "KeyFunctionNotPermitted",
             MechanismInvalid => "MechanismInvalid",
             MechanismParamInvalid => "MechanismParamInvalid",
             DataLenRange => "DataLenRange",
+            DataInvalid => "DataInvalid",
             AttestationInvalid(_) => "AttestationInvalid",
             AttestationUnknownSigner => "AttestationUnknownSigner",
             AttestationExpired => "AttestationExpired",

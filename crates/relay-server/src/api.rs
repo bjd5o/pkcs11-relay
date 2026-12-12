@@ -650,11 +650,19 @@ async fn submit_request(
         .collect();
     let key = PublicKey::from_spki(&c.public_key).map_err(internal)?;
     let t = now();
+    let view = st
+        .manifest_check
+        .view(&st.cfg, t, st.signer_watch.signer().as_ref());
+    let manifest = match &view {
+        crate::trust::View::Valid(m) => Some(m.as_ref()),
+        _ => None,
+    };
     let req = match request::verify_for_relay(
         &body,
         &c.client_id,
         &key,
         &approved,
+        manifest,
         t,
         st.cfg.skew_secs,
     ) {
@@ -688,9 +696,6 @@ async fn submit_request(
         ));
     }
     let fp = f.key_fingerprint.to_string();
-    let view = st
-        .manifest_check
-        .view(&st.cfg, t, st.signer_watch.signer().as_ref());
     let devices: Vec<DeviceRecord> = db::list_devices(&st.db)
         .await
         .map_err(internal)?

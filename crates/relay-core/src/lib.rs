@@ -7,6 +7,7 @@
 
 pub mod attestation;
 pub mod cbor;
+pub mod certificates;
 pub mod content;
 pub mod error;
 pub mod grant;
@@ -38,6 +39,6 @@ pub use keys::{Algorithm, Fingerprint, PublicKey, Role};
 pub use manifest::{
     verify_manifest, DraftKey, Manifest, ManifestDraft, ManifestKey, ManifestSigner, PgpSecretKey,
 };
-pub use mechanism::{check_operation, Mechanism, Op};
+pub use mechanism::{check_operation, KeyUse, Mechanism, Op};
 pub use request::verify_request;
 pub use response::{verify_response, Outcome};

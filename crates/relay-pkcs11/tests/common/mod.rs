@@ -15,6 +15,7 @@ pub struct Env {
     pub rt: tokio::runtime::Runtime,
     pub dir: std::path::PathBuf,
     pub relay: Arc<relay_server::state::AppState>,
+    pub url: String,
 }
 
 pub fn approved(e: &Env) -> u64 {
@@ -95,7 +96,12 @@ pub fn start() -> Env {
         st
     });
     std::env::set_var("RELAY_PKCS11_CONFIG", dir.join("provider.toml"));
-    Env { rt, dir, relay }
+    Env {
+        rt,
+        dir,
+        relay,
+        url,
+    }
 }
 
 pub fn hex(b: &[u8]) -> String {
@@ -260,4 +266,34 @@ pub fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+/// Send `fields`, signed with the fixture client key, straight to the relay's
+/// `POST /v1/requests`, as a modified provider would: (status, error kind).
+pub fn post_to_relay(e: &Env, fields: &relay_core::request::UnsignedRequest) -> (u16, String) {
+    struct Now;
+    impl relay_client::Clock for Now {
+        fn now(&self) -> u64 {
+            relay_test_approver::relay::now()
+        }
+    }
+    struct Quiet;
+    impl relay_client::Log for Quiet {
+        fn log(&self, _: relay_client::Level, _: &str) {}
+    }
+    let pem = std::fs::read_to_string(e.dir.join("client.pem")).unwrap();
+    let key = Arc::new(relay_core::signing::SoftwareKey::from_pkcs8_pem(&pem).unwrap());
+    let sig = key.sign(&fields.to_be_signed());
+    let bytes = fields.clone().with_signature(sig).bytes().to_vec();
+    let ca = std::fs::read(e.dir.join("relay-ca.pem")).unwrap();
+    let client = relay_client::relay::RelayClient::new(
+        &e.url,
+        Some(&ca),
+        key,
+        Arc::new(Now),
+        Arc::new(Quiet),
+    )
+    .unwrap();
+    let r = client.post_cbor("/v1/requests", &bytes).unwrap();
+    (r.status, r.error_kind())
 }

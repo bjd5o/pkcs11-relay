@@ -13,8 +13,11 @@
 #![forbid(unsafe_code)]
 
 pub mod grants;
+pub mod rate;
 pub mod relay;
 pub mod setup;
+
+pub use rate::RateLimit;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -91,6 +94,9 @@ pub struct EngineConfig {
     /// Renew the attestation during an approval once it is due (spec). Off only for test
     /// fixtures that must stay stale.
     pub renew_attestation: bool,
+    /// The per-client rate limit; the apps use [`RateLimit::default`]. `None` only for the
+    /// headless test approver, whose gates send more than ten requests a minute.
+    pub rate_limit: Option<RateLimit>,
 }
 
 /// The current attestation's window.
@@ -160,6 +166,9 @@ pub struct Rejection {
     reason: Reason,
     /// For the local log.
     pub why: String,
+    /// A rate-limit refusal for a client already refused within the last minute: answer it,
+    /// but leave it out of the log (one line per client per minute).
+    pub quiet: bool,
 }
 
 impl Rejection {
@@ -278,6 +287,8 @@ pub struct Engine {
     key_map: Mutex<HashMap<Fingerprint, (Slot, Algorithm)>>,
     attestation: Mutex<Option<AttestationStatement>>,
     replay: Mutex<ReplayCache>,
+    /// Per-client counts for the rate limit.
+    rate: Mutex<rate::RateState>,
     /// Set after a rejected PIN: no card operation until the person retries explicitly.
     pin_failed: AtomicBool,
     /// What the last discovery read: slots, fingerprints, errors. Public data only.
@@ -294,6 +305,7 @@ impl Engine {
             key_map: Mutex::new(HashMap::new()),
             attestation: Mutex::new(None),
             replay: Mutex::new(ReplayCache::new(REPLAY_TTL_SECS)),
+            rate: Mutex::new(rate::RateState::default()),
             pin_failed: AtomicBool::new(false),
             last_discovery: Mutex::new("no discovery yet".into()),
         }
@@ -656,6 +668,7 @@ impl Engine {
                 request: req.clone(),
                 reason,
                 why,
+                quiet: false,
             })))
         };
         let manifest = self.manifest();
@@ -732,6 +745,25 @@ impl Engine {
                 return deny(reason, e.kind().to_string());
             }
         };
+        // Last, the per-client rate limit: only a request that would be shown counts.
+        if let Some(limit) = &self.cfg.rate_limit {
+            let admitted = self.rate.lock().expect("lock").admit(
+                limit,
+                &f.client_id,
+                id,
+                req.fields.expires_at,
+                now,
+            );
+            if let Err(over) = admitted {
+                return Ok(Checked::Rejected(Box::new(Rejection {
+                    req_id: id,
+                    request: req.clone(),
+                    reason: Reason::Policy,
+                    why: over.why,
+                    quiet: over.quiet,
+                })));
+            }
+        }
         let (slot, alg) = key_map[&v.key.fingerprint];
         Ok(Checked::Show(Box::new(PendingRequest {
             view: approval_view(&v, now),
@@ -756,6 +788,7 @@ impl Engine {
 
     /// The person denied it.
     pub fn deny(&self, p: &PendingRequest, now: u64) -> Result<Vec<u8>> {
+        self.rate.lock().expect("lock").finish(&p.req_id());
         let att = self.current_attestation()?;
         self.sign_response(UnsignedResponse::denied(
             &p.request,
@@ -778,6 +811,8 @@ impl Engine {
         now: u64,
     ) -> Result<Approval> {
         let req = &p.request;
+        // Answered from here on, whatever the card does.
+        self.rate.lock().expect("lock").finish(&p.req_id());
         let mut att = self.current_attestation()?;
         let mut out = Approval {
             req_id: p.req_id(),

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/relay-core",
     "crates/relay-softcard",
+    "crates/relay-client",
     "crates/relay-pkcs11",
     "crates/relay-server",
     "crates/relay-test-approver",
@@ -26,6 +27,7 @@ publish = false
 # without asking first.
 [workspace.dependencies]
 relay-core = { path = "crates/relay-core" }
+relay-client = { path = "crates/relay-client" }
 relay-softcard = { path = "crates/relay-softcard" }
 relay-server = { path = "crates/relay-server" }
 relay-pcsc = { path = "crates/relay-pcsc" }

@@ -536,3 +536,121 @@ fn verify_ff_clears_the_pin_within_a_session() {
     let e = card::check_security_reset(&mut card, slot(0x86), b"000000").unwrap_err();
     assert!(e.contains("wrong PIN"), "{e}");
 }
+
+/// `manifest add-certificate`, `remove-certificate`, `set --accepts-digest`, and what `show`
+/// and `sign` say about them. Every refusal is relay-core's (`certificates` unit tests); here
+/// one stands for them all.
+#[test]
+fn certificates_and_accepts_digest() {
+    use relay_core::certificates::testing::{CaOptions, LeafOptions, TestCa};
+    use relay_core::hw_attestation::testing::to_pem;
+    use relay_core::signing::SoftwareKey;
+
+    let dir = tmp("certs");
+    let (sec, _) = pgp(&dir);
+    let m = dir.join("manifest.json");
+    manifest::init(&m).unwrap();
+    let sign = SoftwareKey::generate_p256().public_key();
+    let ed = SoftwareKey::generate_ed25519().public_key();
+    let stranger = SoftwareKey::generate_p256().public_key();
+    manifest::add(&m, sign.clone(), None, Role::Sign, "code", "01", "yk").unwrap();
+    manifest::add(&m, ed.clone(), None, Role::Sign, "ed", "02", "yk").unwrap();
+    manifest::sign(&m, 30, manifest::Signer::Software(&sec), None).unwrap();
+
+    let root = TestCa::root("Corp Root", CaOptions::default());
+    let inter = root.issue_ca("Corp Issuing", CaOptions::default());
+    let write = |name: &str, ders: &[Vec<u8>]| {
+        let p = dir.join(name);
+        std::fs::write(&p, to_pem(ders)).unwrap();
+        p
+    };
+    let ca = write("root.pem", std::slice::from_ref(&root.cert));
+    let now = util::now();
+
+    // A chain that outlives the manifest.
+    let leaf = inter.issue_leaf("code", sign.spki(), LeafOptions::default());
+    let chain = write("chain.pem", &[leaf.clone(), inter.cert.clone()]);
+    let a = manifest::add_certificate(&m, &chain, &ca, now).unwrap();
+    assert_eq!(a.label, "code");
+    assert!(!a.replaced);
+    assert!(!a.expires_before_valid_until);
+    assert_eq!(a.summary.subjects.len(), 3);
+    let d = relay_core::ManifestDraft::from_json(&std::fs::read(&m).unwrap()).unwrap();
+    assert_eq!(d.keys[0].certificates, vec![leaf, inter.cert.clone()]);
+    assert!(manifest::expiry_warnings(&m, now).unwrap().is_empty());
+
+    // One expiring before valid_until replaces it, with a warning.
+    let short = inter.issue_leaf(
+        "code",
+        sign.spki(),
+        LeafOptions {
+            not_after: now + 86_400,
+            ..Default::default()
+        },
+    );
+    let chain = write("short.pem", &[short, inter.cert.clone()]);
+    let a = manifest::add_certificate(&m, &chain, &ca, now).unwrap();
+    assert!(a.replaced);
+    assert!(a.expires_before_valid_until);
+    let w = manifest::expiry_warnings(&m, now).unwrap();
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("before the manifest's valid_until"), "{w:?}");
+    assert!(manifest::expiry_warnings(&m, now + 2 * 86_400).unwrap()[0].contains("expired"));
+
+    // Refusals leave the manifest as it was.
+    let before = std::fs::read(&m).unwrap();
+    let other = TestCa::root("Other Root", CaOptions::default());
+    let wrong = write(
+        "wrong.pem",
+        &[other.issue_leaf("code", sign.spki(), LeafOptions::default())],
+    );
+    let e = manifest::add_certificate(&m, &wrong, &ca, now).unwrap_err();
+    assert!(e.contains("no path to the root"), "{e}");
+    let unknown = write(
+        "unknown.pem",
+        &[
+            inter.issue_leaf("x", stranger.spki(), LeafOptions::default()),
+            inter.cert.clone(),
+        ],
+    );
+    let e = manifest::add_certificate(&m, &unknown, &ca, now).unwrap_err();
+    assert!(e.contains("not in the manifest"), "{e}");
+    let two_roots = write("roots2.pem", &[root.cert.clone(), other.cert.clone()]);
+    let e = manifest::add_certificate(&m, &chain, &two_roots, now).unwrap_err();
+    assert!(e.contains("exactly one root"), "{e}");
+    assert_eq!(std::fs::read(&m).unwrap(), before);
+
+    // accepts_digest: only on RSA, P-256 or P-384 sign keys.
+    manifest::set_accepts_digest(&m, None, Some("code"), None, true).unwrap();
+    assert!(
+        relay_core::ManifestDraft::from_json(&std::fs::read(&m).unwrap())
+            .unwrap()
+            .keys[0]
+            .accepts_digest
+    );
+    let e = manifest::set_accepts_digest(&m, Some(ed.fingerprint().as_str()), None, None, true)
+        .unwrap_err();
+    assert!(e.contains("accepts_digest"), "{e}");
+    assert!(manifest::set_accepts_digest(&m, None, Some("nope"), None, true).is_err());
+
+    let shown = manifest::show(&m, &hw::Anchors::load(None).unwrap()).unwrap();
+    assert!(shown.contains("accepts digests"), "{shown}");
+    assert!(shown.contains("certificate CN=code"), "{shown}");
+    assert!(shown.contains("(before valid_until)"), "{shown}");
+
+    manifest::remove_certificate(&m, None, Some("code"), Some("yk")).unwrap();
+    assert!(
+        relay_core::ManifestDraft::from_json(&std::fs::read(&m).unwrap())
+            .unwrap()
+            .keys[0]
+            .certificates
+            .is_empty()
+    );
+    assert!(manifest::remove_certificate(&m, None, Some("code"), None).is_err());
+    manifest::set_accepts_digest(&m, None, Some("code"), None, false).unwrap();
+    let json = std::fs::read_to_string(&m).unwrap();
+    assert!(
+        !json.contains("accepts_digest") && !json.contains("certificates"),
+        "{json}"
+    );
+}

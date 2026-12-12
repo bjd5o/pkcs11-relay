@@ -38,6 +38,21 @@ struct ApprovalView: View {
                 LabeledContent("Mechanism", value: request.mechanism)
                 LabeledContent("Time left", value: "\(request.secondsLeft) s")
             }
+            if let d = request.digest {
+                Section {
+                    VStack(alignment: .leading) {
+                        Text(digestTitle(d)).font(.caption).foregroundStyle(.secondary)
+                        Text(d.hex).font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("digest-hex")
+                    }
+                } header: {
+                    Text("Digest to sign")
+                } footer: {
+                    Text("The requester sent only this digest, so the content itself can't be shown. Compare it with a hash you computed yourself.")
+                        .accessibilityIdentifier("digest-notice")
+                }
+            }
             Section("Content") {
                 LabeledContent("Length", value: "\(request.inputLen) bytes")
                 VStack(alignment: .leading) {
@@ -105,5 +120,10 @@ struct ApprovalView: View {
                 Button("Done") { pinFocused = false }
             }
         }
+    }
+
+    private func digestTitle(_ d: DigestInfoView) -> String {
+        guard let alg = d.algorithm else { return "Digest, algorithm unknown" }
+        return d.algorithmByLength ? "\(alg), going by its length" : alg
     }
 }

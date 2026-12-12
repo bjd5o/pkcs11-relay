@@ -13,6 +13,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 relay-core.workspace = true
+relay-client.workspace = true
 cryptoki-sys.workspace = true
 ureq.workspace = true
 serde.workspace = true

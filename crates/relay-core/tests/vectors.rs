@@ -5,7 +5,10 @@ mod common;
 use common::*;
 use relay_core::request::{ApproverPolicy, ReplayCache};
 use relay_core::seal::ReplyKey;
-use relay_core::{verify_attestation, verify_request, verify_response, Fingerprint, Outcome};
+use relay_core::{
+    verify_attestation, verify_request, verify_response, Algorithm, Fingerprint, Mechanism, Op,
+    Outcome, Role,
+};
 use serde_json::Value;
 
 fn cases(kind: &str) -> Vec<(String, Value)> {
@@ -240,4 +243,62 @@ fn grant_for_a_client_revoked_in_the_manifest() {
         kind_of(relay_core::verify_client_grant_signer(&g, &revoked)),
         "ok"
     );
+}
+
+/// `keys[].certificates` and `keys[].accepts_digest` (wire-format §9.2): structural checks only.
+#[test]
+fn manifest_field_vectors() {
+    for (name, v) in cases("manifest") {
+        let bytes = serde_json::to_vec(&v["manifest"]).unwrap();
+        let r = relay_core::Manifest::from_json_unverified(&bytes);
+        let desc = v["description"].as_str().unwrap();
+        if let Ok(m) = &r {
+            for (label, want) in v["keys"].as_object().unwrap() {
+                let k = m.keys.iter().find(|k| &k.label == label).unwrap();
+                assert_eq!(
+                    k.certificates.len() as u64,
+                    want["certificates"].as_u64().unwrap(),
+                    "{name}: {label}"
+                );
+                assert_eq!(
+                    k.accepts_digest,
+                    want["accepts_digest"].as_bool().unwrap(),
+                    "{name}: {label}"
+                );
+            }
+        }
+        assert_eq!(kind_of(r), v["expect"].as_str().unwrap(), "{name}: {desc}");
+    }
+}
+
+/// `check_operation` on signing mechanisms: `accepts_digest` and the DigestInfo rule.
+#[test]
+fn mechanism_vectors() {
+    use relay_core::mechanism::KeyUse;
+    for (name, v) in cases("mechanism") {
+        let s = |k: &str| v[k].as_str().unwrap();
+        let mech = [
+            Mechanism::Sha256RsaPkcs,
+            Mechanism::EcdsaSha256,
+            Mechanism::EcdsaSha384,
+            Mechanism::RsaPkcs,
+            Mechanism::Ecdsa,
+            Mechanism::Eddsa,
+        ]
+        .into_iter()
+        .find(|m| m.name() == s("mechanism"))
+        .unwrap();
+        let key = KeyUse {
+            role: Role::parse(s("role")).unwrap(),
+            algorithm: Algorithm::parse(s("algorithm")).unwrap(),
+            accepts_digest: v["accepts_digest"].as_bool().unwrap(),
+        };
+        let got = kind_of(relay_core::check_operation(
+            key,
+            Op::parse(s("op")).unwrap(),
+            &mech,
+            &hx(&v, "input"),
+        ));
+        assert_eq!(got, s("expect"), "{name}: {}", s("description"));
+    }
 }

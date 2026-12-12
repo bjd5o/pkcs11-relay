@@ -855,3 +855,500 @@ fn generate_client_grants() {
         "RevocationInvalid",
     );
 }
+
+/// Only the manifest field vectors (`keys[].certificates`, `keys[].accepts_digest`; wire-format
+/// §9.2), built on the fixture manifest, leaving every other vector as is:
+///
+///     cargo test -p relay-core --test gen_vectors generate_manifest_fields -- --ignored
+#[test]
+#[ignore]
+fn generate_manifest_fields() {
+    use base64::Engine as _;
+    use relay_core::certificates::testing::{CaOptions, LeafOptions, TestCa};
+    use x509_cert::ext::pkix::KeyUsages;
+
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let base: Value =
+        serde_json::from_slice(&std::fs::read(dir().join("fixture/manifest.json")).unwrap())
+            .unwrap();
+    let idx = |label: &str| {
+        base["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|k| k["label"] == label)
+            .unwrap()
+    };
+    let spki = |label: &str| {
+        b64.decode(base["keys"][idx(label)]["public_key"].as_str().unwrap())
+            .unwrap()
+    };
+    let root = TestCa::root("Vector Root", CaOptions::default());
+    let inter = root.issue_ca("Vector Intermediate", CaOptions::default());
+    let sign_leaf = inter.issue_leaf(
+        "code-signing",
+        &spki("code-signing"),
+        LeafOptions::default(),
+    );
+    let auth_leaf = inter.issue_leaf("ssh", &spki("ssh"), LeafOptions::default());
+    let rsa_leaf = inter.issue_leaf(
+        "openbao-unseal",
+        &spki("openbao-unseal"),
+        LeafOptions {
+            key_usage: Some(KeyUsages::KeyEncipherment.into()),
+            ..Default::default()
+        },
+    );
+    let expired_leaf = inter.issue_leaf(
+        "code-signing",
+        &spki("code-signing"),
+        LeafOptions {
+            not_after: 1_704_067_300,
+            ..Default::default()
+        },
+    );
+    let stranger = TestCa::root("Unrelated CA", CaOptions::default());
+    let certs = |ders: &[&Vec<u8>]| json!(ders.iter().map(|d| b64.encode(d)).collect::<Vec<_>>());
+    let ed = relay_core::signing::SoftwareKey::generate_ed25519().public_key();
+
+    // Each case edits a copy of the fixture manifest.
+    let v = |name: &str, desc: &str, expect: &str, edit: &dyn Fn(&mut Value), check: Value| {
+        let mut m = base.clone();
+        edit(&mut m);
+        write(
+            "manifest",
+            name,
+            json!({"description": desc, "manifest": m, "expect": expect, "keys": check}),
+        );
+    };
+    let set = |m: &mut Value, label: &str, field: &str, value: Value| {
+        m["keys"][idx(label)][field] = value;
+    };
+
+    v(
+        "valid",
+        "certificates on sign, auth and encrypt keys; accepts_digest on the P-256 sign key",
+        "ok",
+        &|m| {
+            set(
+                m,
+                "code-signing",
+                "certificates",
+                certs(&[&sign_leaf, &inter.cert]),
+            );
+            set(m, "code-signing", "accepts_digest", json!(true));
+            set(m, "ssh", "certificates", certs(&[&auth_leaf]));
+            set(
+                m,
+                "openbao-unseal",
+                "certificates",
+                certs(&[&rsa_leaf, &inter.cert]),
+            );
+        },
+        json!({
+            "code-signing": {"certificates": 2, "accepts_digest": true},
+            "ssh": {"certificates": 1, "accepts_digest": false},
+            "openbao-unseal": {"certificates": 2, "accepts_digest": false},
+            "attest": {"certificates": 0, "accepts_digest": false},
+        }),
+    );
+    v(
+        "accepts-digest-false",
+        "accepts_digest written as false on a sign key",
+        "ok",
+        &|m| set(m, "code-signing", "accepts_digest", json!(false)),
+        json!({"code-signing": {"certificates": 0, "accepts_digest": false}}),
+    );
+    v(
+        "expired-certificate",
+        "an expired leaf: dates are not checked at load",
+        "ok",
+        &|m| set(m, "code-signing", "certificates", certs(&[&expired_leaf])),
+        json!({"code-signing": {"certificates": 1, "accepts_digest": false}}),
+    );
+    v(
+        "unrelated-issuer",
+        "a second certificate that didn't issue the leaf: issuers and signatures are not checked at load",
+        "ok",
+        &|m| set(m, "code-signing", "certificates", certs(&[&sign_leaf, &stranger.cert])),
+        json!({"code-signing": {"certificates": 2, "accepts_digest": false}}),
+    );
+    let bad = "ManifestMalformed";
+    v(
+        "certificates-on-attest",
+        "certificates on an attest key",
+        bad,
+        &|m| set(m, "attest", "certificates", certs(&[&inter.cert])),
+        json!({}),
+    );
+    v(
+        "certificates-empty",
+        "an empty certificates array",
+        bad,
+        &|m| set(m, "code-signing", "certificates", json!([])),
+        json!({}),
+    );
+    v(
+        "certificates-five",
+        "five certificates",
+        bad,
+        &|m| {
+            let extra: Vec<Vec<u8>> = (0..4)
+                .map(|i| {
+                    root.issue_ca(&format!("Extra {i}"), CaOptions::default())
+                        .cert
+                })
+                .collect();
+            let mut all = vec![&sign_leaf];
+            all.extend(extra.iter());
+            set(m, "code-signing", "certificates", certs(&all));
+        },
+        json!({}),
+    );
+    v(
+        "certificate-too-long",
+        "a certificate of 2049 bytes",
+        bad,
+        &|m| {
+            set(
+                m,
+                "code-signing",
+                "certificates",
+                json!([b64.encode(vec![0x30u8; 2049])]),
+            )
+        },
+        json!({}),
+    );
+    v(
+        "certificate-duplicate",
+        "the same certificate twice",
+        bad,
+        &|m| {
+            set(
+                m,
+                "code-signing",
+                "certificates",
+                certs(&[&sign_leaf, &sign_leaf]),
+            )
+        },
+        json!({}),
+    );
+    v(
+        "certificate-not-base64",
+        "a certificate that isn't base64",
+        bad,
+        &|m| set(m, "code-signing", "certificates", json!(["not base64!"])),
+        json!({}),
+    );
+    v(
+        "certificate-not-der",
+        "a certificate that doesn't parse",
+        bad,
+        &|m| {
+            set(
+                m,
+                "code-signing",
+                "certificates",
+                json!([b64.encode(b"not a certificate")]),
+            )
+        },
+        json!({}),
+    );
+    v(
+        "leaf-key-mismatch",
+        "the leaf holds another manifest key",
+        bad,
+        &|m| set(m, "code-signing", "certificates", certs(&[&auth_leaf])),
+        json!({}),
+    );
+    v(
+        "leaf-not-first",
+        "the intermediate before the leaf",
+        bad,
+        &|m| {
+            set(
+                m,
+                "code-signing",
+                "certificates",
+                certs(&[&inter.cert, &sign_leaf]),
+            )
+        },
+        json!({}),
+    );
+    v(
+        "certificates-not-array",
+        "certificates as a string",
+        bad,
+        &|m| {
+            set(
+                m,
+                "code-signing",
+                "certificates",
+                json!(b64.encode(&sign_leaf)),
+            )
+        },
+        json!({}),
+    );
+    v(
+        "accepts-digest-on-auth",
+        "accepts_digest on an auth key",
+        bad,
+        &|m| set(m, "ssh", "accepts_digest", json!(true)),
+        json!({}),
+    );
+    v(
+        "accepts-digest-on-encrypt",
+        "accepts_digest on an encrypt key",
+        bad,
+        &|m| set(m, "openbao-unseal", "accepts_digest", json!(false)),
+        json!({}),
+    );
+    v(
+        "accepts-digest-on-ed25519",
+        "accepts_digest on an Ed25519 sign key",
+        bad,
+        &|m| {
+            m["keys"].as_array_mut().unwrap().push(json!({
+                "fingerprint": ed.fingerprint().as_str(),
+                "role": "sign",
+                "label": "ed-sign",
+                "id": "09",
+                "token": "softcard-0001",
+                "algorithm": "ed25519",
+                "public_key": b64.encode(ed.spki()),
+                "accepts_digest": true,
+            }));
+        },
+        json!({}),
+    );
+    v(
+        "accepts-digest-not-bool",
+        "accepts_digest as a string",
+        bad,
+        &|m| set(m, "code-signing", "accepts_digest", json!("true")),
+        json!({}),
+    );
+}
+
+/// Only the mechanism vectors (`check_operation` on signing mechanisms: `accepts_digest` and
+/// the DigestInfo rule; wire-format §3, §9.2), leaving every other vector as is:
+///
+///     cargo test -p relay-core --test gen_vectors generate_mechanism -- --ignored
+#[test]
+#[ignore]
+fn generate_mechanism() {
+    let prefix = |alg: &str| -> Vec<u8> {
+        let p: &[u8] = match alg {
+            "sha1" => &[
+                0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04,
+                0x14,
+            ],
+            "sha256" => &relay_core::padding::SHA256_DIGEST_INFO_PREFIX,
+            "sha384" => &[
+                0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
+                0x02, 0x05, 0x00, 0x04, 0x30,
+            ],
+            "sha512" => &[
+                0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
+                0x03, 0x05, 0x00, 0x04, 0x40,
+            ],
+            _ => unreachable!(),
+        };
+        p.to_vec()
+    };
+    let di = |alg: &str, len: usize| {
+        let mut v = prefix(alg);
+        v.extend(std::iter::repeat_n(0x5a, len));
+        v
+    };
+    let c = |name: &str,
+             desc: &str,
+             role: &str,
+             algorithm: &str,
+             accepts_digest: bool,
+             mechanism: &str,
+             input: Vec<u8>,
+             expect: &str| {
+        write(
+            "mechanism",
+            name,
+            json!({
+                "description": desc,
+                "role": role,
+                "algorithm": algorithm,
+                "accepts_digest": accepts_digest,
+                "op": "sign",
+                "mechanism": mechanism,
+                "input": hex::encode(input),
+                "expect": expect,
+            }),
+        );
+    };
+    let d32 = vec![0x5a; 32];
+    c(
+        "ecdsa-sign-no-flag",
+        "CKM_ECDSA on a P-256 sign key without accepts_digest",
+        "sign",
+        "p256",
+        false,
+        "CKM_ECDSA",
+        d32.clone(),
+        "MechanismInvalid",
+    );
+    c(
+        "ecdsa-sign-flag",
+        "CKM_ECDSA on a P-256 sign key with accepts_digest",
+        "sign",
+        "p256",
+        true,
+        "CKM_ECDSA",
+        d32.clone(),
+        "ok",
+    );
+    c(
+        "ecdsa-sign-p384-flag",
+        "CKM_ECDSA on a P-384 sign key with accepts_digest, a SHA-512 digest",
+        "sign",
+        "p384",
+        true,
+        "CKM_ECDSA",
+        vec![0x5a; 64],
+        "ok",
+    );
+    c(
+        "ecdsa-sign-flag-too-long",
+        "CKM_ECDSA with a 65-byte digest",
+        "sign",
+        "p256",
+        true,
+        "CKM_ECDSA",
+        vec![0x5a; 65],
+        "DataLenRange",
+    );
+    c(
+        "message-sign-flag",
+        "the message mechanism stays with accepts_digest",
+        "sign",
+        "p256",
+        true,
+        "CKM_ECDSA_SHA256",
+        b"a release tag".to_vec(),
+        "ok",
+    );
+    c(
+        "eddsa-flag",
+        "accepts_digest adds nothing to Ed25519: CKM_ECDSA stays refused",
+        "sign",
+        "ed25519",
+        true,
+        "CKM_ECDSA",
+        d32.clone(),
+        "MechanismInvalid",
+    );
+    c(
+        "ecdsa-auth",
+        "CKM_ECDSA on an auth key needs no flag",
+        "auth",
+        "p256",
+        false,
+        "CKM_ECDSA",
+        vec![0x5a; 20],
+        "ok",
+    );
+    c(
+        "rsa-sign-no-flag",
+        "CKM_RSA_PKCS on an RSA sign key without accepts_digest",
+        "sign",
+        "rsa-2048",
+        false,
+        "CKM_RSA_PKCS",
+        di("sha256", 32),
+        "MechanismInvalid",
+    );
+    for (alg, len) in [("sha256", 32), ("sha384", 48), ("sha512", 64)] {
+        c(
+            &format!("rsa-sign-flag-{alg}"),
+            &format!("CKM_RSA_PKCS on an RSA sign key with accepts_digest, a {alg} DigestInfo"),
+            "sign",
+            "rsa-2048",
+            true,
+            "CKM_RSA_PKCS",
+            di(alg, len),
+            "ok",
+        );
+    }
+    c(
+        "rsa-sign-flag-sha1",
+        "a SHA-1 DigestInfo on a sign key",
+        "sign",
+        "rsa-2048",
+        true,
+        "CKM_RSA_PKCS",
+        di("sha1", 20),
+        "DataInvalid",
+    );
+    c(
+        "rsa-sign-flag-bare",
+        "a bare SHA-256 digest on a sign key",
+        "sign",
+        "rsa-2048",
+        true,
+        "CKM_RSA_PKCS",
+        d32.clone(),
+        "DataInvalid",
+    );
+    c(
+        "rsa-sign-flag-short",
+        "a SHA-256 DigestInfo one byte short",
+        "sign",
+        "rsa-4096",
+        true,
+        "CKM_RSA_PKCS",
+        di("sha256", 31),
+        "DataInvalid",
+    );
+    c(
+        "rsa-sign-flag-long",
+        "a SHA-256 DigestInfo with a trailing byte",
+        "sign",
+        "rsa-2048",
+        true,
+        "CKM_RSA_PKCS",
+        di("sha256", 33),
+        "DataInvalid",
+    );
+    c(
+        "rsa-sign-flag-mismatch",
+        "a SHA-384 prefix with a SHA-256-length digest",
+        "sign",
+        "rsa-2048",
+        true,
+        "CKM_RSA_PKCS",
+        di("sha384", 32),
+        "DataInvalid",
+    );
+    let mut no_null = vec![0x30, 0x2f, 0x30, 0x0b];
+    no_null.extend_from_slice(&prefix("sha256")[4..15]);
+    no_null.extend_from_slice(&[0x04, 0x20]);
+    no_null.extend_from_slice(&d32);
+    c(
+        "rsa-sign-flag-no-null",
+        "a SHA-256 DigestInfo without the NULL parameters",
+        "sign",
+        "rsa-2048",
+        true,
+        "CKM_RSA_PKCS",
+        no_null,
+        "DataInvalid",
+    );
+    c(
+        "rsa-auth-bare",
+        "CKM_RSA_PKCS on an auth key takes any input of the right length",
+        "auth",
+        "rsa-2048",
+        false,
+        "CKM_RSA_PKCS",
+        d32,
+        "ok",
+    );
+}

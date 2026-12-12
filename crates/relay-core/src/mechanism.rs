@@ -1,5 +1,6 @@
-//! Operations, mechanisms and the role checks both the provider and the approver run
-//! (wire-format §3).
+//! Operations, mechanisms and the role checks the provider, the approver and the relay run
+//! (wire-format §3). [`KeyUse`] is everything about a manifest key these checks read, so one
+//! set of functions decides whether a mechanism fits a key, `accepts_digest` included.
 
 use crate::cbor::{Fields, MapBuilder};
 use crate::error::{Error, Result};
@@ -35,6 +36,108 @@ pub mod ckm {
     pub const CKD_NULL: u64 = 0x0001;
     /// `CKD_SHA256_KDF` (ANSI X9.63 with SHA-256).
     pub const CKD_SHA256_KDF: u64 = 0x0006;
+}
+
+/// What the mechanism checks need to know about a manifest key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyUse {
+    pub role: Role,
+    pub algorithm: Algorithm,
+    /// A `sign` key that also takes digests (wire-format §9.2 `keys[].accepts_digest`).
+    pub accepts_digest: bool,
+}
+
+impl KeyUse {
+    /// A key without `accepts_digest`.
+    pub fn plain(role: Role, algorithm: Algorithm) -> Self {
+        KeyUse {
+            role,
+            algorithm,
+            accepts_digest: false,
+        }
+    }
+}
+
+/// A hash named by a PKCS#1 v1.5 `DigestInfo` or guessed from a digest's length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DigestAlgorithm {
+    Sha1,
+    Sha224,
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+impl DigestAlgorithm {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DigestAlgorithm::Sha1 => "SHA-1",
+            DigestAlgorithm::Sha224 => "SHA-224",
+            DigestAlgorithm::Sha256 => "SHA-256",
+            DigestAlgorithm::Sha384 => "SHA-384",
+            DigestAlgorithm::Sha512 => "SHA-512",
+        }
+    }
+
+    /// The hash whose output has this length, if exactly one of these has it. A guess: a
+    /// `CKM_ECDSA` caller sends bare digest bytes.
+    pub fn by_length(len: usize) -> Option<Self> {
+        match len {
+            20 => Some(DigestAlgorithm::Sha1),
+            28 => Some(DigestAlgorithm::Sha224),
+            32 => Some(DigestAlgorithm::Sha256),
+            48 => Some(DigestAlgorithm::Sha384),
+            64 => Some(DigestAlgorithm::Sha512),
+            _ => None,
+        }
+    }
+}
+
+/// DER prefixes of the `DigestInfo` encodings, with parameters NULL (RFC 8017 §9.2 note 1).
+const DIGEST_INFO_PREFIXES: [(DigestAlgorithm, &[u8]); 5] = [
+    (
+        DigestAlgorithm::Sha1,
+        &[
+            0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04,
+            0x14,
+        ],
+    ),
+    (
+        DigestAlgorithm::Sha224,
+        &[
+            0x30, 0x2d, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
+            0x04, 0x05, 0x00, 0x04, 0x1c,
+        ],
+    ),
+    (
+        DigestAlgorithm::Sha256,
+        &crate::padding::SHA256_DIGEST_INFO_PREFIX,
+    ),
+    (
+        DigestAlgorithm::Sha384,
+        &[
+            0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
+            0x02, 0x05, 0x00, 0x04, 0x30,
+        ],
+    ),
+    (
+        DigestAlgorithm::Sha512,
+        &[
+            0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
+            0x03, 0x05, 0x00, 0x04, 0x40,
+        ],
+    ),
+];
+
+/// The hash and digest of a PKCS#1 v1.5 `DigestInfo`, when `input` is exactly one of the
+/// encodings above (its fixed prefix, then a digest of that hash's length). Anything else,
+/// including the form without the NULL parameters, gives `None`.
+pub fn parse_digest_info(input: &[u8]) -> Option<(DigestAlgorithm, &[u8])> {
+    DIGEST_INFO_PREFIXES.iter().find_map(|(alg, prefix)| {
+        let digest = input.strip_prefix(*prefix)?;
+        // The prefix's last byte is the OCTET STRING length.
+        (digest.len() == prefix[prefix.len() - 1] as usize).then_some((*alg, digest))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,12 +265,18 @@ impl Mechanism {
         })
     }
 
-    /// Mechanisms a key of this role and algorithm supports (wire-format §3).
-    pub fn allowed_for(role: Role, alg: Algorithm) -> &'static [u64] {
+    /// Mechanisms a key supports (wire-format §3): a `sign` key with `accepts_digest` also
+    /// takes the digest mechanisms `CKM_RSA_PKCS` and `CKM_ECDSA`.
+    pub fn allowed_for(key: KeyUse) -> &'static [u64] {
         use Algorithm::*;
-        match (role, alg) {
+        match (key.role, key.algorithm) {
             (Role::Encrypt, Rsa2048 | Rsa4096) => &[ckm::RSA_PKCS_OAEP],
             (Role::Encrypt, P256 | P384 | X25519) => &[ckm::ECDH1_DERIVE],
+            (Role::Sign, Rsa2048 | Rsa4096) if key.accepts_digest => {
+                &[ckm::SHA256_RSA_PKCS, ckm::RSA_PKCS]
+            }
+            (Role::Sign, P256) if key.accepts_digest => &[ckm::ECDSA_SHA256, ckm::ECDSA],
+            (Role::Sign, P384) if key.accepts_digest => &[ckm::ECDSA_SHA384, ckm::ECDSA],
             (Role::Sign, Rsa2048 | Rsa4096) => &[ckm::SHA256_RSA_PKCS],
             (Role::Sign, P256) => &[ckm::ECDSA_SHA256],
             (Role::Sign, P384) => &[ckm::ECDSA_SHA384],
@@ -254,6 +363,12 @@ impl Mechanism {
         Ok(m)
     }
 
+    /// Whether the input is a digest the caller computed (`CKM_RSA_PKCS`, `CKM_ECDSA`) rather
+    /// than the message itself.
+    pub fn takes_digest(&self) -> bool {
+        matches!(self, Mechanism::RsaPkcs | Mechanism::Ecdsa)
+    }
+
     /// Whether the result is a signature (check 5 applies).
     pub fn is_signature(&self) -> bool {
         self.op() == Op::Sign
@@ -291,14 +406,9 @@ pub fn check_ecdh_peer(alg: Algorithm, peer: &[u8]) -> Result<()> {
 
 /// The role and mechanism half of [`check_operation`], for `C_SignInit` / `C_DecryptInit` /
 /// `C_DeriveKey` where the input may not be known yet.
-pub fn check_key_mechanism(
-    role: Role,
-    alg: Algorithm,
-    op: Op,
-    mechanism: &Mechanism,
-) -> Result<()> {
+pub fn check_key_mechanism(key: KeyUse, op: Op, mechanism: &Mechanism) -> Result<()> {
     let role_op_ok = matches!(
-        (role, op),
+        (key.role, op),
         (Role::Sign | Role::Auth, Op::Sign)
             | (Role::Encrypt, Op::Decrypt)
             | (Role::Encrypt, Op::Derive)
@@ -306,7 +416,7 @@ pub fn check_key_mechanism(
     if !role_op_ok {
         return Err(Error::KeyFunctionNotPermitted);
     }
-    if mechanism.op() != op || !Mechanism::allowed_for(role, alg).contains(&mechanism.ckm()) {
+    if mechanism.op() != op || !Mechanism::allowed_for(key).contains(&mechanism.ckm()) {
         return Err(Error::MechanismInvalid);
     }
     Ok(())
@@ -330,18 +440,15 @@ pub fn oaep_max_plaintext(k: usize) -> usize {
     k.saturating_sub(2 * 32 + 2)
 }
 
-/// The local check run before any request is sent, and again by the approver: the role
-/// permits `op`, the mechanism fits the role and algorithm, and the input fits the
-/// mechanism. Failure handling rows "Operation outside the key's role" and "Mechanism not
-/// allowed for the key".
-pub fn check_operation(
-    role: Role,
-    alg: Algorithm,
-    op: Op,
-    mechanism: &Mechanism,
-    input: &[u8],
-) -> Result<()> {
-    check_key_mechanism(role, alg, op, mechanism)?;
+/// The local check run before any request is sent, again by the approver, and by the relay
+/// when it has a valid manifest: the role permits `op`, the mechanism fits the key, and the
+/// input fits the mechanism. Failure handling rows "Operation outside the key's role" and
+/// "Mechanism not allowed for the key" (a digest on a `sign` key without `accepts_digest`
+/// included). `CKM_RSA_PKCS` on a `sign` key takes only a SHA-256, SHA-384 or SHA-512
+/// `DigestInfo` (wire-format §3); anything else there is `DataInvalid`.
+pub fn check_operation(key: KeyUse, op: Op, mechanism: &Mechanism, input: &[u8]) -> Result<()> {
+    check_key_mechanism(key, op, mechanism)?;
+    let alg = key.algorithm;
     let n = input.len();
     let k = alg.rsa_modulus_len();
     let len_ok = match mechanism {
@@ -363,12 +470,152 @@ pub fn check_operation(
     if !len_ok {
         return Err(Error::DataLenRange);
     }
+    if key.role == Role::Sign && *mechanism == Mechanism::RsaPkcs {
+        match parse_digest_info(input) {
+            Some((
+                DigestAlgorithm::Sha256 | DigestAlgorithm::Sha384 | DigestAlgorithm::Sha512,
+                _,
+            )) => {}
+            _ => return Err(Error::DataInvalid),
+        }
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The tests below predate `KeyUse`; these keep them about keys without `accepts_digest`.
+    fn check_key_mechanism(role: Role, alg: Algorithm, op: Op, m: &Mechanism) -> Result<()> {
+        super::check_key_mechanism(KeyUse::plain(role, alg), op, m)
+    }
+
+    fn check_operation(
+        role: Role,
+        alg: Algorithm,
+        op: Op,
+        m: &Mechanism,
+        input: &[u8],
+    ) -> Result<()> {
+        super::check_operation(KeyUse::plain(role, alg), op, m, input)
+    }
+
+    fn digest_info(alg: DigestAlgorithm) -> Vec<u8> {
+        let (_, prefix) = DIGEST_INFO_PREFIXES
+            .iter()
+            .find(|(a, _)| *a == alg)
+            .unwrap();
+        let mut v = prefix.to_vec();
+        v.extend(std::iter::repeat_n(0xab, prefix[prefix.len() - 1] as usize));
+        v
+    }
+
+    #[test]
+    fn digests_on_sign_keys_need_accepts_digest() {
+        use Algorithm::*;
+        let sha256 = digest_info(DigestAlgorithm::Sha256);
+        for (alg, mech, input) in [
+            (P256, Mechanism::Ecdsa, vec![1u8; 32]),
+            (P384, Mechanism::Ecdsa, vec![1u8; 48]),
+            (Rsa2048, Mechanism::RsaPkcs, sha256.clone()),
+            (Rsa4096, Mechanism::RsaPkcs, sha256.clone()),
+        ] {
+            let plain = KeyUse::plain(Role::Sign, alg);
+            let digest = KeyUse {
+                accepts_digest: true,
+                ..plain
+            };
+            assert_eq!(
+                super::check_key_mechanism(plain, Op::Sign, &mech),
+                Err(Error::MechanismInvalid),
+                "{alg:?} without accepts_digest"
+            );
+            assert_eq!(
+                super::check_operation(plain, Op::Sign, &mech, &input),
+                Err(Error::MechanismInvalid)
+            );
+            assert!(!Mechanism::allowed_for(plain).contains(&mech.ckm()));
+            super::check_operation(digest, Op::Sign, &mech, &input).unwrap();
+            assert!(Mechanism::allowed_for(digest).contains(&mech.ckm()));
+            // The message mechanisms stay.
+            assert_eq!(
+                Mechanism::allowed_for(digest)[..1],
+                *Mechanism::allowed_for(plain)
+            );
+        }
+        // Ed25519 has no digest mechanism, with or without the flag.
+        let ed = KeyUse {
+            accepts_digest: true,
+            ..KeyUse::plain(Role::Sign, Ed25519)
+        };
+        assert_eq!(Mechanism::allowed_for(ed), [ckm::EDDSA]);
+        // auth keys take digests without it.
+        super::check_operation(
+            KeyUse::plain(Role::Auth, P256),
+            Op::Sign,
+            &Mechanism::Ecdsa,
+            &[1; 20],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn rsa_digests_on_sign_keys_must_be_a_sha2_digest_info() {
+        let key = KeyUse {
+            accepts_digest: true,
+            ..KeyUse::plain(Role::Sign, Algorithm::Rsa2048)
+        };
+        let check =
+            |input: &[u8]| super::check_operation(key, Op::Sign, &Mechanism::RsaPkcs, input);
+        for alg in [
+            DigestAlgorithm::Sha256,
+            DigestAlgorithm::Sha384,
+            DigestAlgorithm::Sha512,
+        ] {
+            check(&digest_info(alg)).unwrap();
+        }
+        // A weaker hash.
+        for alg in [DigestAlgorithm::Sha1, DigestAlgorithm::Sha224] {
+            assert_eq!(check(&digest_info(alg)), Err(Error::DataInvalid));
+        }
+        let good = digest_info(DigestAlgorithm::Sha256);
+        // A bare digest, a truncated or extended DigestInfo, a wrong length byte.
+        assert_eq!(check(&[0xab; 32]), Err(Error::DataInvalid));
+        assert_eq!(check(&good[..good.len() - 1]), Err(Error::DataInvalid));
+        assert_eq!(
+            check(&[good.as_slice(), &[0]].concat()),
+            Err(Error::DataInvalid)
+        );
+        let mut bad = good.clone();
+        bad[18] = 0x21;
+        assert_eq!(check(&bad), Err(Error::DataInvalid));
+        // The form without NULL parameters.
+        let mut no_null = vec![0x30, 0x2f, 0x30, 0x0b];
+        no_null.extend_from_slice(&good[4..15]);
+        no_null.extend_from_slice(&good[17..]);
+        assert_eq!(check(&no_null), Err(Error::DataInvalid));
+        // auth keys keep taking any input of the right length.
+        super::check_operation(
+            KeyUse::plain(Role::Auth, Algorithm::Rsa2048),
+            Op::Sign,
+            &Mechanism::RsaPkcs,
+            &[0xab; 32],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn digest_info_parsing() {
+        for (alg, _) in DIGEST_INFO_PREFIXES {
+            let di = digest_info(alg);
+            let (got, digest) = parse_digest_info(&di).unwrap();
+            assert_eq!(got, alg);
+            assert_eq!(DigestAlgorithm::by_length(digest.len()), Some(alg));
+        }
+        assert_eq!(parse_digest_info(&[]), None);
+        assert_eq!(DigestAlgorithm::by_length(33), None);
+    }
 
     #[test]
     fn role_violation_comes_before_mechanism() {
