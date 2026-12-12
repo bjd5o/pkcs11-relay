@@ -447,3 +447,18 @@ Decision (Brian: "Merge main"):
 - The macOS jobs that build or load the provider or the apps run on `macos-26`: `apple-e2e`, `apple-provider`, `apple-device`, `provider-macos`, the release's macOS build and its mise install check. Publishing only checks signatures and stays on `macos-15`.
 - Changes under `.flox/` now run the apple jobs, since their Rust version comes from there.
 
+
+## 2026-12-12: rPGP main unblocks RFC 9980 verification; waiting for a release
+
+Context: rpgp/rpgp#573 ("Adopt RustCrypto new releases", merged 2026-12-12) moves rPGP to the RustCrypto generation we use and puts its `pqc` feature on `ml-kem` 0.3, `ml-dsa` 0.1 and `slh-dsa` 0.2. That's the conflict that deferred RFC 9980 verification (2026-12-06). It isn't released: the latest `pgp` is 0.22.1 (2026-12-11), still on `ml-kem` 0.2.1, and in the PR thread the maintainer said no release is coming soon. A throwaway spike tested rPGP main at `4113869` (#573's last commit) against a copy of this repository, using a path dependency with `pqc` on.
+Findings:
+- With `pqc` on, the tree resolves to one `ml-kem` (0.3.4) and one `kem` (0.3.0 final), shared with `hpke`. The lock drops from 515 to 500 packages. relay-core and the provider no longer pull in `rsa` 0.9, `p256` 0.13 or `sha2` 0.10; only `yubikey` 0.8 in `relayctl` still does. The `rand_core_06` workspace dependency could go.
+- Moving from 0.21.1 to rPGP main took two changes in relay-core; then the whole workspace compiled:
+  - `manifest.rs`: key generation and signing take `&mut` a `rand_core` 0.10 RNG, so `rand_core_06::OsRng` became `&mut rand_core::UnwrapErr(getrandom::SysRng)`, the RNG used elsewhere in the core.
+  - `signer.rs`: `key_expiration_time()` returns an `ExpirationDuration` (0.22), whose `as_secs()` is `None` for no expiry. That replaces the `> 0` filter, and behavior is unchanged.
+- relay-core's tests pass, including the gpg manifest vectors. The other crates' tests and the Docker gate were not run.
+- The RFC 9980 A.4 sample (rPGP's copy in `tests/pqc/`, not compared with the RFC text) verifies through this tree. The v6 ML-DSA-87+Ed448 key (fingerprint `0d7a8be1…ee20`) passes its binding checks, and its detached signature over `Testing\n` verifies. A changed message and a flipped signature byte are both refused.
+Open questions for Brian, before algorithm 31 joins the signer key floor:
+- **Hash rule.** The A.4 signature uses SHA3-512, and RFC 9980 has ML-DSA composites sign with SHA3. The rule of 2026-12-06 allows only SHA-384 and SHA-512, so it needs SHA3-512 for algorithm 31. The likely change is SHA3-512 for algorithm 31 only, with classical signers keeping SHA-2.
+- **Pre-release Ed448.** rPGP main uses `ed448-goldilocks` 0.14.0-pre.15 (with `x448` 0.14.0-pre.12 and `sha1-checked` 0.11.0-rc.0). Ed448 signers and the Ed448 half of algorithm 31 would verify on a pre-release crate.
+Not done: `pgp` stays at `=0.21.1` with `pqc` off. A path or git dependency fits neither the pinning rule nor Dependabot review. When a release includes #573, the upgrade is the two fixes above, `pqc` on, algorithm 31 on the key floor under whatever hash rule Brian chooses, the A.4 sample checked in as a vector with refusal cases, and updated `pqc` comments in the root `Cargo.toml`.
