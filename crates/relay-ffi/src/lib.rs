@@ -289,12 +289,26 @@ pub struct RequestView {
     pub input_sha256: String,
     pub input_preview_hex: String,
     pub input_truncated: bool,
+    /// Set when the input is a digest the requester computed (`CKM_ECDSA`, `CKM_RSA_PKCS`):
+    /// show it in full and say that the content itself can't be shown.
+    pub digest: Option<DigestInfoView>,
     pub claimed_host: String,
     pub claimed_purpose: String,
     pub claimed_consumer: String,
     /// Shown above the request when this device hasn't accepted the client yet, or its grant
     /// lapsed: approving accepts it and renews the grant.
     pub notice: Option<ClientNotice>,
+}
+
+/// A digest to show in full, so it can be compared with a hash computed elsewhere.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DigestInfoView {
+    /// Lowercase hex: for a `DigestInfo`, the digest inside it.
+    pub hex: String,
+    /// `SHA-256` and so on, when known.
+    pub algorithm: Option<String>,
+    /// True when the algorithm is only guessed from the digest's length.
+    pub algorithm_by_length: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -435,6 +449,11 @@ fn request_view(p: &PendingRequest, m: &Manifest) -> RequestView {
         input_sha256: v.input_sha256.clone(),
         input_preview_hex: v.input_preview_hex.clone(),
         input_truncated: v.input_truncated,
+        digest: v.digest.as_ref().map(|d| DigestInfoView {
+            hex: d.hex.clone(),
+            algorithm: d.algorithm.map(|a| a.as_str().to_string()),
+            algorithm_by_length: d.source == Some(relay_core::content::DigestSource::Length),
+        }),
         claimed_host: v.claims.host.clone(),
         claimed_purpose: v.claims.purpose.clone(),
         claimed_consumer: v.claims.consumer.clone(),
