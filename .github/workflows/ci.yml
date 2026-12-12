@@ -88,15 +88,27 @@ jobs:
           path: ${{ runner.temp }}/docker-cache-mounts
           key: docker-cache-mounts-${{ hashFiles('Cargo.lock', 'deploy/Dockerfile.*') }}
           restore-keys: docker-cache-mounts-
-      - run: .github/ci-cache-mounts.sh inject "$RUNNER_TEMP/docker-cache-mounts"
+      # A run on main that will save a new cache starts its target directories empty, so the
+      # cache holds only this Cargo.lock's build. Injecting a fallback's target directories too
+      # piles up every earlier lock's artifacts in each save (1.7, then 2.2 GB, then more).
+      - env:
+          INJECT_IDS: ${{ github.ref == 'refs/heads/main' && steps.mounts.outputs.cache-hit != 'true' && 'cargo-registry' || '' }}
+        run: .github/ci-cache-mounts.sh inject "$RUNNER_TEMP/docker-cache-mounts"
       - run: docker compose -f deploy/compose.test.yml up --build --exit-code-from client
       - if: always()
         run: docker compose -f deploy/compose.test.yml logs --no-color relay approver-a approver-b approver-c
       - if: always()
         run: docker compose -f deploy/compose.test.yml down -v
+      # The export normally takes seconds; it twice hung for hours with no output (2026-12-12).
+      # A failed or timed-out export skips the save and leaves the job green: the gate passed.
       - if: github.ref == 'refs/heads/main' && steps.mounts.outputs.cache-hit != 'true'
+        id: extract
+        timeout-minutes: 5
+        continue-on-error: true
         run: .github/ci-cache-mounts.sh extract "$RUNNER_TEMP/docker-cache-mounts"
-      - if: github.ref == 'refs/heads/main' && steps.mounts.outputs.cache-hit != 'true'
+      - if: github.ref == 'refs/heads/main' && steps.mounts.outputs.cache-hit != 'true' && steps.extract.outcome == 'success'
+        timeout-minutes: 10
+        continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/docker-cache-mounts
