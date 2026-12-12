@@ -56,6 +56,9 @@ pub enum Error {
     ManifestExpired { valid_until: u64, now: u64 },
     #[error("manifest hardware attestation invalid: {0}")]
     HardwareAttestationInvalid(String),
+    /// A key's certificate chain failed `relayctl manifest add-certificate`'s checks.
+    #[error("certificate chain invalid: {0}")]
+    CertificateChainInvalid(String),
 
     // --- Local operation checks ---
     #[error("operation not permitted for the key's role")]
@@ -148,6 +151,7 @@ impl Error {
             | ManifestVersionConflict { .. }
             | ManifestExpired { .. }
             | HardwareAttestationInvalid(_) => FailureRow::ManifestRejected,
+            CertificateChainInvalid(_) => FailureRow::Internal,
             KeyFunctionNotPermitted => FailureRow::RoleViolation,
             MechanismInvalid | MechanismParamInvalid | DataLenRange => {
                 FailureRow::MechanismNotAllowed
@@ -193,6 +197,7 @@ impl Error {
             | ManifestVersionConflict { .. }
             | ManifestExpired { .. }
             | HardwareAttestationInvalid(_) => return None,
+            CertificateChainInvalid(_) => ckr::GENERAL_ERROR,
             KeyFunctionNotPermitted => ckr::KEY_FUNCTION_NOT_PERMITTED,
             MechanismInvalid => ckr::MECHANISM_INVALID,
             MechanismParamInvalid => ckr::MECHANISM_PARAM_INVALID,
@@ -212,6 +217,7 @@ impl Error {
             ManifestVersionConflict { .. } => "ManifestVersionConflict",
             ManifestExpired { .. } => "ManifestExpired",
             HardwareAttestationInvalid(_) => "HardwareAttestationInvalid",
+            CertificateChainInvalid(_) => "CertificateChainInvalid",
             KeyFunctionNotPermitted => "KeyFunctionNotPermitted",
             MechanismInvalid => "MechanismInvalid",
             MechanismParamInvalid => "MechanismParamInvalid",

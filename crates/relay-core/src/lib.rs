@@ -7,6 +7,7 @@
 
 pub mod attestation;
 pub mod cbor;
+pub mod certificates;
 pub mod content;
 pub mod error;
 pub mod grant;
