@@ -53,6 +53,8 @@ fn fixture_with(window: u64, grant_window: u64, rate_limit: Option<RateLimit>) -
         id: vec![id],
         token: "yk".into(),
         public_key: pk,
+        certificates: Vec::new(),
+        accepts_digest: false,
         hardware_attestation: None,
     };
     let draft = ManifestDraft {
@@ -510,6 +512,8 @@ fn discovery_reports_an_attest_key_attested_on_another_card() {
             id: vec![0x10],
             token: "yk".into(),
             public_key: attest,
+            certificates: Vec::new(),
+            accepts_digest: false,
             hardware_attestation: Some(HardwareAttestation { chain }),
         }],
         ..Default::default()

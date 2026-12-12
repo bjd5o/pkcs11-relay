@@ -61,6 +61,8 @@ pub fn add(
         id,
         token: token.into(),
         public_key: key,
+        certificates: Vec::new(),
+        accepts_digest: false,
         hardware_attestation,
     });
     // to_json re-validates everything: roles, algorithms, duplicates.

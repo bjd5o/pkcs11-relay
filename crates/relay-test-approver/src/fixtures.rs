@@ -218,6 +218,8 @@ pub fn generate(
             id: vec![i as u8 + 1],
             token: format!("softcard-{}", s.card),
             public_key: k.public_key(),
+            certificates: Vec::new(),
+            accepts_digest: false,
             hardware_attestation: None,
         });
     }
@@ -250,6 +252,8 @@ pub fn generate(
         id: vec![0x99],
         token: "softcard-a".into(),
         public_key: attest_pk,
+        certificates: Vec::new(),
+        accepts_digest: false,
         hardware_attestation: Some(HardwareAttestation { chain }),
     });
 

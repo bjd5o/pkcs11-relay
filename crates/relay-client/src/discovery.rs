@@ -350,6 +350,8 @@ mod tests {
                 id: vec![1],
                 token: "yk".into(),
                 public_key: sign.clone(),
+                certificates: Vec::new(),
+                accepts_digest: false,
                 hardware_attestation: None,
             }],
             revoked_clients: revoked,

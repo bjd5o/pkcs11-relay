@@ -164,6 +164,10 @@ struct KeyJson {
     algorithm: String,
     public_key: String,
     #[serde(default)]
+    certificates: Option<Vec<String>>,
+    #[serde(default)]
+    accepts_digest: Option<bool>,
+    #[serde(default)]
     hardware_attestation: Option<HardwareAttestationJson>,
 }
 
@@ -185,6 +189,11 @@ pub struct ManifestKey {
     pub token: String,
     pub algorithm: Algorithm,
     pub public_key: PublicKey,
+    /// DER X.509 certificates for the key, leaf first, for the keychain extension
+    /// (wire-format §9.2). Empty when the manifest gives none. Checked only structurally here.
+    pub certificates: Vec<Vec<u8>>,
+    /// A `sign` key that also signs digests (`CKM_ECDSA`, `CKM_RSA_PKCS`; wire-format §3).
+    pub accepts_digest: bool,
     /// The key's YubiKey attestation chain, if the manifest carries one.
     pub hardware_attestation: Option<HardwareAttestation>,
     /// What the chain proved, filled in by [`verify_manifest`]. `None` in a manifest that was
@@ -453,6 +462,36 @@ fn parse(bytes: &[u8]) -> Result<Manifest> {
                 algorithm.as_str()
             )));
         }
+        let certificates = match k.certificates {
+            None => Vec::new(),
+            Some(list) => {
+                let ders = list
+                    .iter()
+                    .map(|c| {
+                        base64::engine::general_purpose::STANDARD
+                            .decode(c)
+                            .map_err(|_| {
+                                malformed(format!("certificates for {fingerprint}: not base64"))
+                            })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                crate::certificates::check_listed(role, &public_key, &ders)
+                    .map_err(|e| malformed(format!("certificates for {fingerprint}: {e}")))?;
+                ders
+            }
+        };
+        if k.accepts_digest.is_some()
+            && !(role == Role::Sign
+                && matches!(
+                    algorithm,
+                    Algorithm::Rsa2048 | Algorithm::Rsa4096 | Algorithm::P256 | Algorithm::P384
+                ))
+        {
+            return Err(malformed(format!(
+                "accepts_digest is only allowed on sign keys with an RSA, P-256 or P-384 key ({fingerprint})"
+            )));
+        }
+        let accepts_digest = k.accepts_digest.unwrap_or(false);
         if !fps.insert(fingerprint.clone()) {
             return Err(malformed(format!("duplicate fingerprint {fingerprint}")));
         }
@@ -476,6 +515,8 @@ fn parse(bytes: &[u8]) -> Result<Manifest> {
             token: k.token,
             algorithm,
             public_key,
+            certificates,
+            accepts_digest,
             hardware_attestation,
             attested: None,
         });
@@ -568,7 +609,27 @@ pub struct DraftKey {
     pub id: Vec<u8>,
     pub token: String,
     pub public_key: PublicKey,
+    /// Written only when non-empty.
+    pub certificates: Vec<Vec<u8>>,
+    /// Written only when true.
+    pub accepts_digest: bool,
     pub hardware_attestation: Option<HardwareAttestation>,
+}
+
+impl DraftKey {
+    /// A key with no certificates, no `accepts_digest` and no hardware attestation.
+    pub fn new(role: Role, label: &str, id: Vec<u8>, token: &str, public_key: PublicKey) -> Self {
+        DraftKey {
+            role,
+            label: label.into(),
+            id,
+            token: token.into(),
+            public_key,
+            certificates: Vec::new(),
+            accepts_digest: false,
+            hardware_attestation: None,
+        }
+    }
 }
 
 impl ManifestDraft {
@@ -593,6 +654,8 @@ impl ManifestDraft {
                     id: k.id,
                     token: k.token,
                     public_key: k.public_key,
+                    certificates: k.certificates,
+                    accepts_digest: k.accepts_digest,
                     hardware_attestation: k.hardware_attestation,
                 })
                 .collect(),
@@ -615,6 +678,16 @@ impl ManifestDraft {
                     "algorithm": k.public_key.algorithm().as_str(),
                     "public_key": b64(k.public_key.spki()),
                 });
+                if !k.certificates.is_empty() {
+                    v["certificates"] = serde_json::json!(k
+                        .certificates
+                        .iter()
+                        .map(|c| b64(c))
+                        .collect::<Vec<_>>());
+                }
+                if k.accepts_digest {
+                    v["accepts_digest"] = serde_json::json!(true);
+                }
                 if let Some(h) = &k.hardware_attestation {
                     v["hardware_attestation"] = serde_json::json!({
                         "format": FORMAT_YUBIKEY_PIV,
