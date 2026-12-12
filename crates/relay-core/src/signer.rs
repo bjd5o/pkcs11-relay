@@ -113,12 +113,12 @@ fn secs(s: &Signature) -> u64 {
     s.created().map(|t| u64::from(t.as_secs())).unwrap_or(0)
 }
 
-/// `created + expiration`, or `None` when the signature sets no expiry (or zero).
+/// `created + expiration`, or `None` when the signature sets no expiry (or zero, which pgp
+/// reads as `ExpirationDuration::NoExpiration`, whose `as_secs` is `None`).
 fn expiry(created: u64, s: &Signature) -> Option<u64> {
     s.key_expiration_time()
-        .map(|d| u64::from(d.as_secs()))
-        .filter(|d| *d > 0)
-        .map(|d| created.saturating_add(d))
+        .and_then(|d| d.as_secs())
+        .map(|d| created.saturating_add(u64::from(d)))
 }
 
 fn reason(s: &Signature) -> String {

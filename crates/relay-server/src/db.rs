@@ -96,7 +96,7 @@ pub async fn open(data_dir: &Path) -> Result<Db, String> {
         .connect_with(opts)
         .await
         .map_err(|e| e.to_string())?;
-    for stmt in SCHEMA {
+    for &stmt in SCHEMA {
         sqlx::query(stmt)
             .execute(&pool)
             .await
