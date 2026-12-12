@@ -142,6 +142,7 @@ Found during the gates; out of scope for the MVP.
 - [x] Prototype (`prototypes/ctk`, results in its README), stopped by Brian on 2026-11-23. On the iPhone the hand-off, a locked phone, a held relay connection, the Secure Enclave client key and keys without certificates work; on the Mac the hand-off, `ssh-keygen` signing and Mail work. Not tested: the iPad, an `ssh` login, key exchange, the Mac's locked-screen, network and biometric checks. iOS Mail offered no certificate and iOS 26 NFC never reached a card, both for unknown reasons
 - [x] Spec and wire-format text, approved by Brian (2026-11-23)
 - [ ] Implementation (plan: `docs/keychain-extension-plan.md`, defaults accepted 2026-11-23)
+  - [x] Step 1, `relay-client` (2026-12-12): the relay link (ureq on `relay_core::tls`), discovery (manifest and key-list caches, pairing, the slot view) and the request flow (`operation::{build, submit, wait, open, run}`) moved out of `relay-pkcs11` with no change in behavior; `forbid(unsafe_code)`, no threads, signing through `DeviceSigner`, time and logging passed in (decisions, 2026-12-12). The provider keeps its C ABI, config, client key (file and Enclave), sessions, slots and object handles. On Brian's Mac, unchanged tests and scripts: `cargo test --workspace` and clippy pass; the Docker gate passes (milestone 2 and 3 gates); `tests/macos-gate.sh` 23 of 23; `tests/sim-e2e.sh` and `tests/sim-provider.sh` pass
 
 ## Client grants (design `docs/client-grants.md`, approved 2026-11-18)
 
