@@ -11,9 +11,11 @@ use relay_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::client::{fetch, now, RelayClient};
+use relay_client::relay::{fetch, RelayClient};
+
 use crate::config::Config;
 use crate::log;
+use crate::provider::now;
 
 #[derive(Serialize, Deserialize)]
 struct KeysCache {

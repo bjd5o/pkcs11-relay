@@ -7,12 +7,7 @@ use std::time::Duration;
 use relay_core::relay_auth::AuthHeaders;
 use relay_core::signing::DeviceSigner;
 
-pub fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
+use crate::{Clock, Log};
 
 pub struct Reply {
     pub status: u16,
@@ -55,27 +50,44 @@ fn agent(ca_pem: Option<&[u8]>, timeout: Duration) -> Result<ureq::Agent, String
     Ok(ureq::Agent::new_with_config(config))
 }
 
+/// The relay link with the client identity, and the caller's clock and log that discovery and
+/// the request flow use.
 pub struct RelayClient {
     base: String,
     agent: ureq::Agent,
     key: Arc<dyn DeviceSigner>,
+    clock: Arc<dyn Clock>,
+    log: Arc<dyn Log>,
 }
 
 impl RelayClient {
+    /// Builds the TLS configuration only; no connection is made until a call.
     pub fn new(
         base: &str,
         ca_pem: Option<&[u8]>,
         key: Arc<dyn DeviceSigner>,
+        clock: Arc<dyn Clock>,
+        log: Arc<dyn Log>,
     ) -> Result<Self, String> {
         Ok(RelayClient {
             base: base.trim_end_matches('/').to_string(),
             agent: agent(ca_pem, Duration::from_secs(40))?,
             key,
+            clock,
+            log,
         })
     }
 
     pub fn key(&self) -> &dyn DeviceSigner {
         &*self.key
+    }
+
+    pub fn now(&self) -> u64 {
+        self.clock.now()
+    }
+
+    pub fn log(&self) -> &dyn Log {
+        &*self.log
     }
 
     fn call(
@@ -85,7 +97,7 @@ impl RelayClient {
         body: &[u8],
         content_type: &str,
     ) -> Result<Reply, String> {
-        let h = AuthHeaders::sign_with(&*self.key, method, path, body, now())
+        let h = AuthHeaders::sign_with(&*self.key, method, path, body, self.now())
             .map_err(|e| format!("signing {method} {path}: {e}"))?;
         let url = format!("{}{}", self.base, path);
         let mut resp = match method {

@@ -14,12 +14,30 @@ use relay_core::{
 };
 use zeroize::Zeroizing;
 
-use crate::client::{now, RelayClient};
+use relay_client::relay::RelayClient;
+
 use crate::config::Config;
 use crate::discovery::{host_name, Discovery, SlotView};
 use crate::log;
 
 pub type Rv = CK_RV;
+
+/// Seconds since the Unix epoch. The provider reads the clock; relay-client is handed it.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// The system clock, for relay-client.
+pub struct SystemClock;
+
+impl relay_client::Clock for SystemClock {
+    fn now(&self) -> u64 {
+        now()
+    }
+}
 
 /// Map a core error to its PKCS#11 return code (Failure handling table).
 pub fn rv(e: &Error) -> Rv {
@@ -226,7 +244,13 @@ impl Provider {
             Some(p) => Some(std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?),
             None => None,
         };
-        let relay = RelayClient::new(&cfg.relay_url, ca.as_deref(), key)?;
+        let relay = RelayClient::new(
+            &cfg.relay_url,
+            ca.as_deref(),
+            key,
+            std::sync::Arc::new(SystemClock),
+            std::sync::Arc::new(log::ProviderLog),
+        )?;
         let discovery = Mutex::new(Discovery::load(&cfg, &signer));
         Ok(Provider {
             cfg,

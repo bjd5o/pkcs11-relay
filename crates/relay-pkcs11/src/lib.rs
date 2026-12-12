@@ -10,7 +10,6 @@
 // CK_ULONG is u64 here but u32 on some targets: the casts are needed for portability.
 #![allow(clippy::unnecessary_cast)]
 
-pub mod client;
 pub mod client_key;
 pub mod config;
 pub mod discovery;

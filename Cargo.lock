@@ -3202,6 +3202,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "relay-client"
+version = "0.7.0"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "relay-core",
+ "serde",
+ "serde_json",
+ "ureq",
+ "zeroize",
+]
+
+[[package]]
 name = "relay-core"
 version = "0.7.0"
 dependencies = [
@@ -3277,6 +3290,7 @@ dependencies = [
  "p256 0.14.0",
  "p384 0.14.0",
  "rand_core 0.10.1",
+ "relay-client",
  "relay-core",
  "relay-server",
  "relay-softcard",
