@@ -13,12 +13,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # lint, test and fuzz are independent of each other and of every other job: no job waits for
-  # them. A failure in any of them cancels the run.
+  # them, so everything starts at once. A failure in any of them cancels the rest of the run
+  # (the cancel-after-* jobs below) instead of spending (macOS) runners on a commit that can't
+  # merge.
   lint:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: write # cancel the run on failure
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The Rust version is RUSTUP_TOOLCHAIN in the project Flox environment.
@@ -27,19 +28,10 @@ jobs:
       - run: rustup toolchain install "$RUST" --profile minimal -c rustfmt,clippy && rustup default "$RUST"
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # Nothing waits for this job, so everything starts at once; if it fails, stop the rest of
-      # the run instead of spending (macOS) runners on a commit that can't merge.
-      - name: cancel the rest of the run
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.run_id }}
-        run: gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"
   test:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: write # cancel the run on failure
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The Rust version is RUSTUP_TOOLCHAIN in the project Flox environment.
@@ -47,31 +39,51 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libpcsclite-dev
       - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
       - run: cargo test --workspace
-      # Nothing waits for this job, so everything starts at once; if it fails, stop the rest of
-      # the run instead of spending (macOS) runners on a commit that can't merge.
-      - name: cancel the rest of the run
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.run_id }}
-        run: gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"
   fuzz:
     # The fuzz targets still build (fuzz/ is outside the workspace; running them needs nightly).
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: write # cancel the run on failure
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The Rust version is RUSTUP_TOOLCHAIN in the project Flox environment.
       - run: echo "RUST=$(sed -n 's/^RUSTUP_TOOLCHAIN = \"\([^\"]*\)\"$/\1/p' .flox/env/manifest.toml)" >> "$GITHUB_ENV"
       - run: rustup toolchain install "$RUST" --profile minimal && rustup default "$RUST"
       - run: cargo check --manifest-path fuzz/Cargo.toml
-      # Nothing waits for this job, so everything starts at once; if it fails, stop the rest of
-      # the run instead of spending (macOS) runners on a commit that can't merge.
-      - name: cancel the rest of the run
-        if: failure()
-        env:
+  # Each starts as soon as its job has failed and cancels the run. The cancel is a job of its own,
+  # not a step of the failing job: `gh run cancel` marks every job still running as cancelled,
+  # which would hide the failure that caused it. A job cancelled by another's failure doesn't
+  # count as failed here, so only the job that failed shows red.
+  cancel-after-lint:
+    needs: lint
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"
+  cancel-after-test:
+    needs: test
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"
+  cancel-after-fuzz:
+    needs: fuzz
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
         run: gh run cancel "$RUN_ID" --repo "$GITHUB_REPOSITORY"
