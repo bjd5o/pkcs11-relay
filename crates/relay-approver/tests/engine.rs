@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use base64::Engine as _;
-use relay_approver::{ApproverError, Checked, Engine, EngineConfig, PairingView, PendingRequest};
+use relay_approver::{
+    ApproverError, Checked, Engine, EngineConfig, PairingView, PendingRequest, RateLimit,
+};
 use relay_core::manifest::{DraftKey, ManifestDraft};
 use relay_core::piv::{PivError, Slot};
 use relay_core::request::{RequestContext, UnsignedRequest};
@@ -69,6 +71,7 @@ fn fixture_with_grant(window: u64, grant_window: u64) -> Fx {
             attestation_window_secs: window,
             skew_secs: 60,
             renew_attestation: true,
+            rate_limit: Some(RateLimit::default()),
         },
         manifest.clone(),
         Arc::new(SoftwareKey::generate_dual()),
@@ -518,6 +521,7 @@ fn discovery_reports_an_attest_key_attested_on_another_card() {
             attestation_window_secs: 86_400,
             skew_secs: 60,
             renew_attestation: true,
+            rate_limit: Some(RateLimit::default()),
         },
         manifest,
         Arc::new(SoftwareKey::generate_dual()),
@@ -683,6 +687,7 @@ fn a_new_device_accepts_an_existing_client_with_its_first_approval() {
             attestation_window_secs: 86_400,
             skew_secs: 60,
             renew_attestation: true,
+            rate_limit: Some(RateLimit::default()),
         },
         f.manifest.clone(),
         Arc::new(SoftwareKey::generate_dual()),

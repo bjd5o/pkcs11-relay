@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use relay_approver::relay::RelayClient;
 use relay_approver::{
     ApproverError, Checked, ClientState, Engine, EngineConfig, PairingView, PendingRequest,
-    Rejection,
+    RateLimit, Rejection,
 };
 use relay_core::keys::Signature;
 use relay_core::piv::{self, PivError};
@@ -374,7 +374,8 @@ pub struct Inbox {
     pub pairings: Vec<PairingInfo>,
     /// Requests that failed checks, waiting for `answer_rejections` (or to expire).
     pub rejected: u32,
-    /// The same requests, each with the reason it failed.
+    /// The same requests, each with the reason it failed, except a rate-limit refusal for a
+    /// client already listed within the last minute.
     pub rejections: Vec<RejectionInfo>,
 }
 
@@ -617,6 +618,7 @@ impl Approver {
                 attestation_window_secs: config.attestation_window_secs,
                 skew_secs: config.skew_secs,
                 renew_attestation: true,
+                rate_limit: Some(RateLimit::default()),
             },
             manifest,
             device,
@@ -882,9 +884,11 @@ impl Approver {
             .collect();
         pairings.sort_by(|a, b| a.client_id.cmp(&b.client_id));
         inflight.rejections.retain(|_, r| r.expires_at() > t);
+        // A repeated rate-limit refusal is answered but not listed: one row per client a minute.
         let mut rejections: Vec<RejectionInfo> = inflight
             .rejections
             .iter()
+            .filter(|(_, r)| !r.quiet)
             .map(|(id, r)| RejectionInfo {
                 request_id: id.clone(),
                 client_id: r.client_id().to_string(),

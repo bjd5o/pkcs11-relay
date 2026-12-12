@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use futures_util::StreamExt;
-use relay_approver::{ApproverError, Checked, Engine, EngineConfig};
+use relay_approver::{ApproverError, Checked, Engine, EngineConfig, RateLimit};
 use relay_core::piv::{CardTransport, Slot};
 use relay_core::request::SignedRequest;
 use relay_core::signing::{DeviceSigner, SoftwareKey};
@@ -52,6 +52,10 @@ pub struct Config {
     pub hardware_attestation: relay_core::hw_attestation::PolicyConfig,
     /// The signed setup link for this device id, sent with its first registration.
     pub setup_link: Option<String>,
+    /// Enforce the apps' per-client rate limit (10 a minute, 4 waiting). Off by default: the
+    /// gates send more than ten requests a minute from one client.
+    #[serde(default)]
+    pub rate_limit: bool,
 }
 
 fn default_window() -> u64 {
@@ -202,6 +206,7 @@ impl Approver {
                 skew_secs: cfg.skew_secs,
                 // The stale fixture must stay stale.
                 renew_attestation: !behavior.expired_attestation,
+                rate_limit: cfg.rate_limit.then(RateLimit::default),
             },
             manifest,
             device_key.clone() as Arc<dyn DeviceSigner>,
@@ -494,11 +499,13 @@ impl Approver {
         let p = match self.engine.check_request(bytes, t) {
             Ok(Checked::Show(p)) => p,
             Ok(Checked::Rejected(r)) => {
-                tracing::warn!(
-                    req_id = hex::encode(r.req_id),
-                    why = r.why,
-                    "request failed checks; denied"
-                );
+                if !r.quiet {
+                    tracing::warn!(
+                        req_id = hex::encode(r.req_id),
+                        why = r.why,
+                        "request failed checks; denied"
+                    );
+                }
                 return match self.engine.sign_rejection(&r, t) {
                     Ok(response) => Some((r.req_id, response, false, None)),
                     Err(e) => {

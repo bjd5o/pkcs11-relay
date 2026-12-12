@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use relay_approver::relay::RelayClient;
-use relay_approver::{ApproverError, Checked, Engine, EngineConfig};
+use relay_approver::{ApproverError, Checked, Engine, EngineConfig, RateLimit};
 use relay_core::piv::Slot;
 use relay_core::request::{RequestContext, UnsignedRequest};
 use relay_core::response::{verify_response, Outcome};
@@ -108,6 +108,7 @@ fn app_path_with_a_separate_auth_key() {
             attestation_window_secs: 86_400,
             skew_secs: 60,
             renew_attestation: true,
+            rate_limit: Some(RateLimit::default()),
         },
         manifest.clone(),
         device.clone(),
