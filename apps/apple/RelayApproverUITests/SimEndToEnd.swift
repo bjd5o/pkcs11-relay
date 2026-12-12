@@ -43,7 +43,7 @@ final class SimEndToEnd: XCTestCase {
         read.tap()
         let pinField = app.secureTextFields["pin"]
         XCTAssertTrue(pinField.waitForExistence(timeout: 10))
-        type(pin, into: pinField)
+        enterPIN(pin, into: pinField)
         dismissKeyboard(app)
         app.buttons["enroll"].tap()
         if !element(app, "attestation-valid").waitForExistence(timeout: 60) {
@@ -59,21 +59,27 @@ final class SimEndToEnd: XCTestCase {
         pairing.tap()
         let key = app.switches["key-openbao-unseal"]
         XCTAssertTrue(key.waitForExistence(timeout: 10))
-        key.switches.firstMatch.exists ? key.switches.firstMatch.tap() : key.tap()
+        turnOn(key)
         // Approving signs the client's grant on the card: the PIN, then the (software) tap.
         let pairingPin = app.secureTextFields["pairing-pin"]
         for _ in 0..<6 where !pairingPin.exists || !pairingPin.isHittable {
             app.swipeUp()
         }
         XCTAssertTrue(pairingPin.waitForExistence(timeout: 10))
-        type(pin, into: pairingPin)
+        enterPIN(pin, into: pairingPin)
         dismissKeyboard(app)
         let approvePairing = app.buttons["approve-pairing"]
         for _ in 0..<3 where !approvePairing.isHittable {
             app.swipeUp()
         }
         XCTAssertTrue(approvePairing.waitForExistence(timeout: 10))
-        XCTAssertTrue(approvePairing.isEnabled, "a key and a PIN were given")
+        if !approvePairing.isEnabled {
+            // It needs a chosen key and six digits (PairingView); show which one is missing.
+            let digits = (pairingPin.value as? String)?.count ?? -1
+            XCTFail("approve-pairing is disabled: key switch value \(String(describing: key.value)), "
+                + "PIN field holds \(digits) characters\n\(app.debugDescription)")
+            return
+        }
         approvePairing.tap()
 
         // Approve the decrypt with the PIN.
@@ -86,7 +92,7 @@ final class SimEndToEnd: XCTestCase {
             app.swipeUp()
         }
         XCTAssertTrue(pin2.waitForExistence(timeout: 10))
-        type(pin, into: pin2)
+        enterPIN(pin, into: pin2)
         dismissKeyboard(app)
         let approve = app.buttons["approve"]
         for _ in 0..<3 where !approve.isHittable {
@@ -109,6 +115,35 @@ final class SimEndToEnd: XCTestCase {
             }
         }
         field.typeText(text)
+    }
+
+    // Type a PIN and check that every digit arrived. On a slow simulator keystrokes can be lost,
+    // which leaves a button that needs six digits disabled (CI, 2026-12-12). A secure field's value
+    // is one bullet per character (its placeholder while empty), so the count shows what arrived.
+    private func enterPIN(_ pin: String, into field: XCUIElement) {
+        for attempt in 0..<3 {
+            if attempt > 0 {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 2 * pin.count))
+            }
+            type(pin, into: field)
+            if (field.value as? String)?.count == pin.count { return }
+        }
+        XCTFail("the PIN field holds \(String(describing: field.value)) after three tries")
+    }
+
+    // Turn a toggle on and check that it is. A tap on a full-width row can land on its label,
+    // which doesn't toggle it; later tries tap the switch itself, at the row's trailing edge.
+    private func turnOn(_ toggle: XCUIElement) {
+        let on = NSPredicate(format: "value == '1'")
+        for attempt in 0..<3 where (toggle.value as? String) != "1" {
+            if attempt == 0 {
+                toggle.switches.firstMatch.exists ? toggle.switches.firstMatch.tap() : toggle.tap()
+            } else {
+                toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+            }
+            _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: on, object: toggle)], timeout: 2)
+        }
+        XCTAssertEqual(toggle.value as? String, "1", "the key switch is on")
     }
 
     // With the software keyboard up (CI's simulators; a Mac's hardware keyboard hides it), the
