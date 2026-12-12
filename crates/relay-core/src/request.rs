@@ -71,7 +71,7 @@ impl UnsignedRequest {
         created_at: u64,
         expires_at: u64,
     ) -> Result<Self> {
-        check_operation(key.role, key.algorithm, op, &mechanism, &input)?;
+        check_operation(key.key_use(), op, &mechanism, &input)?;
         let mut req_id = [0u8; 16];
         random_bytes(&mut req_id);
         let r = UnsignedRequest {
@@ -280,18 +280,22 @@ pub fn verify_request(
     {
         return Err(Error::KeyNotApproved);
     }
-    check_operation(key.role, key.algorithm, f.op, &f.mechanism, &f.input)?;
+    check_operation(key.key_use(), f.op, &f.mechanism, &f.input)?;
     Ok(VerifiedRequest { request: req, key })
 }
 
 /// The relay's early rejection (spec: relay "Early rejection"): the request is well formed,
 /// signed by the authenticated client, unexpired, and addresses a key the client was approved
-/// for. Hygiene only: the approver and the provider check everything themselves.
+/// for. With the relay's own verified manifest, a key it lists must also take the operation,
+/// mechanism and input ([`check_operation`]; a digest on a `sign` key without
+/// `accepts_digest` included). Hygiene only: the approver and the provider check everything
+/// themselves.
 pub fn verify_for_relay(
     bytes: &[u8],
     client_id: &str,
     client_key: &PublicKey,
     approved_keys: &[Fingerprint],
+    manifest: Option<&Manifest>,
     now: u64,
     skew: u64,
 ) -> Result<SignedRequest> {
@@ -309,6 +313,9 @@ pub fn verify_for_relay(
     }
     if !approved_keys.contains(&f.key_fingerprint) {
         return Err(Error::KeyNotApproved);
+    }
+    if let Some(key) = manifest.and_then(|m| m.key(&f.key_fingerprint)) {
+        check_operation(key.key_use(), f.op, &f.mechanism, &f.input)?;
     }
     Ok(req)
 }

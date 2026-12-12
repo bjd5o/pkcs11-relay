@@ -201,6 +201,17 @@ pub struct ManifestKey {
     pub attested: Option<PivAttestation>,
 }
 
+impl ManifestKey {
+    /// What the mechanism checks read (`relay_core::mechanism`).
+    pub fn key_use(&self) -> crate::mechanism::KeyUse {
+        crate::mechanism::KeyUse {
+            role: self.role,
+            algorithm: self.algorithm,
+            accepts_digest: self.accepts_digest,
+        }
+    }
+}
+
 /// A verified manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {

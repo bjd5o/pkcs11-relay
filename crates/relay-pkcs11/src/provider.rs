@@ -381,7 +381,7 @@ impl Provider {
 
 /// The mechanisms a key supports (wire-format §3), as PKCS#11 types.
 pub fn mechanisms_for(k: &ManifestKey) -> Vec<CK_MECHANISM_TYPE> {
-    let mut m: Vec<CK_MECHANISM_TYPE> = Mechanism::allowed_for(k.role, k.algorithm)
+    let mut m: Vec<CK_MECHANISM_TYPE> = Mechanism::allowed_for(k.key_use())
         .iter()
         .map(|m| *m as CK_MECHANISM_TYPE)
         .collect();
