@@ -855,3 +855,277 @@ fn generate_client_grants() {
         "RevocationInvalid",
     );
 }
+
+/// Only the manifest field vectors (`keys[].certificates`, `keys[].accepts_digest`; wire-format
+/// §9.2), built on the fixture manifest, leaving every other vector as is:
+///
+///     cargo test -p relay-core --test gen_vectors generate_manifest_fields -- --ignored
+#[test]
+#[ignore]
+fn generate_manifest_fields() {
+    use base64::Engine as _;
+    use relay_core::certificates::testing::{CaOptions, LeafOptions, TestCa};
+    use x509_cert::ext::pkix::KeyUsages;
+
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let base: Value =
+        serde_json::from_slice(&std::fs::read(dir().join("fixture/manifest.json")).unwrap())
+            .unwrap();
+    let idx = |label: &str| {
+        base["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|k| k["label"] == label)
+            .unwrap()
+    };
+    let spki = |label: &str| {
+        b64.decode(base["keys"][idx(label)]["public_key"].as_str().unwrap())
+            .unwrap()
+    };
+    let root = TestCa::root("Vector Root", CaOptions::default());
+    let inter = root.issue_ca("Vector Intermediate", CaOptions::default());
+    let sign_leaf = inter.issue_leaf(
+        "code-signing",
+        &spki("code-signing"),
+        LeafOptions::default(),
+    );
+    let auth_leaf = inter.issue_leaf("ssh", &spki("ssh"), LeafOptions::default());
+    let rsa_leaf = inter.issue_leaf(
+        "openbao-unseal",
+        &spki("openbao-unseal"),
+        LeafOptions {
+            key_usage: Some(KeyUsages::KeyEncipherment.into()),
+            ..Default::default()
+        },
+    );
+    let expired_leaf = inter.issue_leaf(
+        "code-signing",
+        &spki("code-signing"),
+        LeafOptions {
+            not_after: 1_704_067_300,
+            ..Default::default()
+        },
+    );
+    let stranger = TestCa::root("Unrelated CA", CaOptions::default());
+    let certs = |ders: &[&Vec<u8>]| json!(ders.iter().map(|d| b64.encode(d)).collect::<Vec<_>>());
+    let ed = relay_core::signing::SoftwareKey::generate_ed25519().public_key();
+
+    // Each case edits a copy of the fixture manifest.
+    let v = |name: &str, desc: &str, expect: &str, edit: &dyn Fn(&mut Value), check: Value| {
+        let mut m = base.clone();
+        edit(&mut m);
+        write(
+            "manifest",
+            name,
+            json!({"description": desc, "manifest": m, "expect": expect, "keys": check}),
+        );
+    };
+    let set = |m: &mut Value, label: &str, field: &str, value: Value| {
+        m["keys"][idx(label)][field] = value;
+    };
+
+    v(
+        "valid",
+        "certificates on sign, auth and encrypt keys; accepts_digest on the P-256 sign key",
+        "ok",
+        &|m| {
+            set(
+                m,
+                "code-signing",
+                "certificates",
+                certs(&[&sign_leaf, &inter.cert]),
+            );
+            set(m, "code-signing", "accepts_digest", json!(true));
+            set(m, "ssh", "certificates", certs(&[&auth_leaf]));
+            set(
+                m,
+                "openbao-unseal",
+                "certificates",
+                certs(&[&rsa_leaf, &inter.cert]),
+            );
+        },
+        json!({
+            "code-signing": {"certificates": 2, "accepts_digest": true},
+            "ssh": {"certificates": 1, "accepts_digest": false},
+            "openbao-unseal": {"certificates": 2, "accepts_digest": false},
+            "attest": {"certificates": 0, "accepts_digest": false},
+        }),
+    );
+    v(
+        "accepts-digest-false",
+        "accepts_digest written as false on a sign key",
+        "ok",
+        &|m| set(m, "code-signing", "accepts_digest", json!(false)),
+        json!({"code-signing": {"certificates": 0, "accepts_digest": false}}),
+    );
+    v(
+        "expired-certificate",
+        "an expired leaf: dates are not checked at load",
+        "ok",
+        &|m| set(m, "code-signing", "certificates", certs(&[&expired_leaf])),
+        json!({"code-signing": {"certificates": 1, "accepts_digest": false}}),
+    );
+    v(
+        "unrelated-issuer",
+        "a second certificate that didn't issue the leaf: issuers and signatures are not checked at load",
+        "ok",
+        &|m| set(m, "code-signing", "certificates", certs(&[&sign_leaf, &stranger.cert])),
+        json!({"code-signing": {"certificates": 2, "accepts_digest": false}}),
+    );
+    let bad = "ManifestMalformed";
+    v(
+        "certificates-on-attest",
+        "certificates on an attest key",
+        bad,
+        &|m| set(m, "attest", "certificates", certs(&[&inter.cert])),
+        json!({}),
+    );
+    v(
+        "certificates-empty",
+        "an empty certificates array",
+        bad,
+        &|m| set(m, "code-signing", "certificates", json!([])),
+        json!({}),
+    );
+    v(
+        "certificates-five",
+        "five certificates",
+        bad,
+        &|m| {
+            let extra: Vec<Vec<u8>> = (0..4)
+                .map(|i| {
+                    root.issue_ca(&format!("Extra {i}"), CaOptions::default())
+                        .cert
+                })
+                .collect();
+            let mut all = vec![&sign_leaf];
+            all.extend(extra.iter());
+            set(m, "code-signing", "certificates", certs(&all));
+        },
+        json!({}),
+    );
+    v(
+        "certificate-too-long",
+        "a certificate of 2049 bytes",
+        bad,
+        &|m| {
+            set(
+                m,
+                "code-signing",
+                "certificates",
+                json!([b64.encode(vec![0x30u8; 2049])]),
+            )
+        },
+        json!({}),
+    );
+    v(
+        "certificate-duplicate",
+        "the same certificate twice",
+        bad,
+        &|m| {
+            set(
+                m,
+                "code-signing",
+                "certificates",
+                certs(&[&sign_leaf, &sign_leaf]),
+            )
+        },
+        json!({}),
+    );
+    v(
+        "certificate-not-base64",
+        "a certificate that isn't base64",
+        bad,
+        &|m| set(m, "code-signing", "certificates", json!(["not base64!"])),
+        json!({}),
+    );
+    v(
+        "certificate-not-der",
+        "a certificate that doesn't parse",
+        bad,
+        &|m| {
+            set(
+                m,
+                "code-signing",
+                "certificates",
+                json!([b64.encode(b"not a certificate")]),
+            )
+        },
+        json!({}),
+    );
+    v(
+        "leaf-key-mismatch",
+        "the leaf holds another manifest key",
+        bad,
+        &|m| set(m, "code-signing", "certificates", certs(&[&auth_leaf])),
+        json!({}),
+    );
+    v(
+        "leaf-not-first",
+        "the intermediate before the leaf",
+        bad,
+        &|m| {
+            set(
+                m,
+                "code-signing",
+                "certificates",
+                certs(&[&inter.cert, &sign_leaf]),
+            )
+        },
+        json!({}),
+    );
+    v(
+        "certificates-not-array",
+        "certificates as a string",
+        bad,
+        &|m| {
+            set(
+                m,
+                "code-signing",
+                "certificates",
+                json!(b64.encode(&sign_leaf)),
+            )
+        },
+        json!({}),
+    );
+    v(
+        "accepts-digest-on-auth",
+        "accepts_digest on an auth key",
+        bad,
+        &|m| set(m, "ssh", "accepts_digest", json!(true)),
+        json!({}),
+    );
+    v(
+        "accepts-digest-on-encrypt",
+        "accepts_digest on an encrypt key",
+        bad,
+        &|m| set(m, "openbao-unseal", "accepts_digest", json!(false)),
+        json!({}),
+    );
+    v(
+        "accepts-digest-on-ed25519",
+        "accepts_digest on an Ed25519 sign key",
+        bad,
+        &|m| {
+            m["keys"].as_array_mut().unwrap().push(json!({
+                "fingerprint": ed.fingerprint().as_str(),
+                "role": "sign",
+                "label": "ed-sign",
+                "id": "09",
+                "token": "softcard-0001",
+                "algorithm": "ed25519",
+                "public_key": b64.encode(ed.spki()),
+                "accepts_digest": true,
+            }));
+        },
+        json!({}),
+    );
+    v(
+        "accepts-digest-not-bool",
+        "accepts_digest as a string",
+        bad,
+        &|m| set(m, "code-signing", "accepts_digest", json!("true")),
+        json!({}),
+    );
+}

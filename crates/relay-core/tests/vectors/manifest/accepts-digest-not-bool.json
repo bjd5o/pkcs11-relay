@@ -1,0 +1,62 @@
+{
+  "description": "accepts_digest as a string",
+  "expect": "ManifestMalformed",
+  "keys": {},
+  "manifest": {
+    "issued_at": 1794700800,
+    "keys": [
+      {
+        "algorithm": "rsa-2048",
+        "fingerprint": "sha256:edaa6b9ae3eb337d9bf3411842e61f3f5bc2eea2355ad3c3854bb8d8251b3862",
+        "id": "01",
+        "label": "openbao-unseal",
+        "public_key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoRUdbIeMJOAhedP9wgAcxJjX7ibYh+uAYxqTHh1MrVG7fbxPXITFS5X0YLwuskmHWqF4BdCm6uWchTEHh4e+msVKQC8EXf5p/if2Y1z+tXc2xqiOPptNtDRU3oprIMEXFh7TGIWdHSW5AFA+3VQ+2XGgIX3uc5/FwFcQU/wT8tYt9DYgR5IpIxqF3pQ+dBb6NjoC/zrbdnyIUSwD6q1uif6OeTH6pif/M7g+PbSokV1ilpj+Yr9pwFUboAnpiMzAN9F0hcaHGnr1MMLIQ+c6XdTAXlb+H8Qg74+S4ppKIvGtp9wk/s4AMiRgtnkqa9Id8/pncExnRIec2BNr22mk8QIDAQAB",
+        "role": "encrypt",
+        "token": "softcard-0001"
+      },
+      {
+        "accepts_digest": "true",
+        "algorithm": "p256",
+        "fingerprint": "sha256:664603bbb9ef3b15468b86fd611042030dfa679575174827690bb551329a9ea5",
+        "id": "02",
+        "label": "code-signing",
+        "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEo4Ph8zFmwpTBeo7Rpkj1f4KJgrgh4RXC8CaPTASUAYIlCIA++x8yLx9WHawcdps4QBl6UxgkHjyL8DhVDLjwZw==",
+        "role": "sign",
+        "token": "softcard-0001"
+      },
+      {
+        "algorithm": "p256",
+        "fingerprint": "sha256:34d72403bf897c950c87fac37ce83b1e73faa9154d0a5a19254eeda5e9f49963",
+        "id": "03",
+        "label": "ssh",
+        "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEMrRxn445breFzpgJ3KY/CVN+WIqAyX34+Qpi6PDxdpvdhn6SdWHTxOx6GmjKJWUc94umD70RsHdhKAwJRVw2pQ==",
+        "role": "auth",
+        "token": "softcard-0001"
+      },
+      {
+        "algorithm": "p256",
+        "fingerprint": "sha256:b1695cd2017ec80c943af63fde20efc2704a5850a4d1065d4cb3a169c397b8b5",
+        "id": "04",
+        "label": "attest",
+        "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsBg727MKHwBIXEfN3/CztUyK5u9eXFWfMxiZH+zImXSjIHLENfEbWEayCTCO9uORBagm7isHjZTDa8c7Uz5nqg==",
+        "role": "attest",
+        "token": "softcard-0001"
+      },
+      {
+        "algorithm": "p256",
+        "fingerprint": "sha256:ec80f9429302ce873f64871e79585fec03e154c0a67d3a8fea6297f4cf500b46",
+        "id": "05",
+        "label": "ecdh",
+        "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsF2CJts/zahD1toheiNtelRCGvFtcKrDDom7M11ZbkTfzc33+uZe3YU5m6D+WRsGrbDWgEWBJdNqQzcIeh/yqQ==",
+        "role": "encrypt",
+        "token": "softcard-0001"
+      }
+    ],
+    "max_attestation_window_secs": 2592000,
+    "max_client_grant_window_secs": 2592000,
+    "require_hardware_attestation": false,
+    "v": 1,
+    "valid_until": 1797292800,
+    "version": 1
+  }
+}

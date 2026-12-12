@@ -241,3 +241,29 @@ fn grant_for_a_client_revoked_in_the_manifest() {
         "ok"
     );
 }
+
+/// `keys[].certificates` and `keys[].accepts_digest` (wire-format §9.2): structural checks only.
+#[test]
+fn manifest_field_vectors() {
+    for (name, v) in cases("manifest") {
+        let bytes = serde_json::to_vec(&v["manifest"]).unwrap();
+        let r = relay_core::Manifest::from_json_unverified(&bytes);
+        let desc = v["description"].as_str().unwrap();
+        if let Ok(m) = &r {
+            for (label, want) in v["keys"].as_object().unwrap() {
+                let k = m.keys.iter().find(|k| &k.label == label).unwrap();
+                assert_eq!(
+                    k.certificates.len() as u64,
+                    want["certificates"].as_u64().unwrap(),
+                    "{name}: {label}"
+                );
+                assert_eq!(
+                    k.accepts_digest,
+                    want["accepts_digest"].as_bool().unwrap(),
+                    "{name}: {label}"
+                );
+            }
+        }
+        assert_eq!(kind_of(r), v["expect"].as_str().unwrap(), "{name}: {desc}");
+    }
+}
