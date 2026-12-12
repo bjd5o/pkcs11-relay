@@ -4,7 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use relay_core::hw_attestation::HardwareAttestation;
+use relay_core::certificates::{verify_key_certificates, ChainSummary};
+use relay_core::hw_attestation::{certificates_from_pem, HardwareAttestation};
 use relay_core::manifest::{DraftKey, ManifestDraft, PgpSecretKey};
 use relay_core::{verify_manifest, Fingerprint, Manifest, ManifestSigner, PublicKey, Role};
 
@@ -142,6 +143,150 @@ pub fn remove(
     Ok(n)
 }
 
+/// The one key matching a fingerprint, or a label (within `token` when given).
+fn select(
+    d: &ManifestDraft,
+    fingerprint: Option<&str>,
+    label: Option<&str>,
+    token: Option<&str>,
+) -> Result<usize, String> {
+    let hits: Vec<usize> = d
+        .keys
+        .iter()
+        .enumerate()
+        .filter(|(_, k)| match (fingerprint, label) {
+            (Some(fp), _) => k.public_key.fingerprint().as_str() == fp,
+            (None, Some(l)) => k.label == l && token.is_none_or(|t| k.token == t),
+            (None, None) => false,
+        })
+        .map(|(i, _)| i)
+        .collect();
+    match hits.as_slice() {
+        [i] => Ok(*i),
+        [] => Err("no matching key".into()),
+        _ => Err("more than one key has that label: give --token or --fingerprint".into()),
+    }
+}
+
+/// What [`add_certificate`] did.
+#[derive(Debug)]
+pub struct CertificateAdded {
+    pub fingerprint: Fingerprint,
+    pub label: String,
+    /// The key had certificates before; they are replaced.
+    pub replaced: bool,
+    pub summary: ChainSummary,
+    /// A certificate in the chain, or the root, expires before the draft's `valid_until`.
+    pub expires_before_valid_until: bool,
+}
+
+/// Validate the PEM chain (leaf first, then intermediates) against the PEM root and store it on
+/// the manifest key the leaf holds (spec: Enrollment CLI; `relay_core::certificates`).
+pub fn add_certificate(
+    path: &Path,
+    chain_pem: &Path,
+    root_pem: &Path,
+    now: u64,
+) -> Result<CertificateAdded, String> {
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let chain = certificates_from_pem(&read(chain_pem)?)
+        .map_err(|e| format!("{}: {e}", chain_pem.display()))?;
+    let roots = certificates_from_pem(&read(root_pem)?)
+        .map_err(|e| format!("{}: {e}", root_pem.display()))?;
+    let [root] = roots.as_slice() else {
+        return Err(format!(
+            "{}: give exactly one root certificate",
+            root_pem.display()
+        ));
+    };
+    let Some(leaf) = chain.first() else {
+        return Err(format!("{}: no certificates", chain_pem.display()));
+    };
+    let mut d = load(path)?;
+    let leaf_spki = {
+        use x509_cert::der::{Decode, Encode};
+        x509_cert::Certificate::from_der(leaf)
+            .and_then(|c| c.tbs_certificate().subject_public_key_info().to_der())
+            .map_err(|e| format!("leaf certificate: {e}"))?
+    };
+    let i = d
+        .keys
+        .iter()
+        .position(|k| k.public_key.spki() == leaf_spki.as_slice())
+        .ok_or("the leaf certificate's key is not in the manifest")?;
+    let k = &d.keys[i];
+    let summary = verify_key_certificates(k.role, &k.public_key, &chain, root, now)
+        .map_err(|e| e.to_string())?;
+    let out = CertificateAdded {
+        fingerprint: k.public_key.fingerprint().clone(),
+        label: k.label.clone(),
+        replaced: !k.certificates.is_empty(),
+        expires_before_valid_until: summary.not_after < d.valid_until,
+        summary,
+    };
+    d.keys[i].certificates = chain;
+    save(path, &d)?;
+    Ok(out)
+}
+
+/// Take a key's certificates off.
+pub fn remove_certificate(
+    path: &Path,
+    fingerprint: Option<&str>,
+    label: Option<&str>,
+    token: Option<&str>,
+) -> Result<(), String> {
+    let mut d = load(path)?;
+    let i = select(&d, fingerprint, label, token)?;
+    if d.keys[i].certificates.is_empty() {
+        return Err(format!("{} has no certificates", d.keys[i].label));
+    }
+    d.keys[i].certificates.clear();
+    save(path, &d)
+}
+
+/// Set whether a `sign` key also signs digests (wire-format §9.2 `accepts_digest`).
+pub fn set_accepts_digest(
+    path: &Path,
+    fingerprint: Option<&str>,
+    label: Option<&str>,
+    token: Option<&str>,
+    accepts: bool,
+) -> Result<(), String> {
+    let mut d = load(path)?;
+    let i = select(&d, fingerprint, label, token)?;
+    d.keys[i].accepts_digest = accepts;
+    // to_json refuses it on anything but an RSA, P-256 or P-384 sign key.
+    save(path, &d)
+}
+
+/// One line per certificate that has expired at `now`, or expires before `valid_until`.
+pub fn expiry_warnings(path: &Path, now: u64) -> Result<Vec<String>, String> {
+    use x509_cert::der::Decode;
+    let d = load(path)?;
+    let mut out = Vec::new();
+    for k in &d.keys {
+        for c in &k.certificates {
+            let Ok(cert) = x509_cert::Certificate::from_der(c) else {
+                continue;
+            };
+            let until = relay_core::certificates::not_after(&cert);
+            let who = relay_core::certificates::subject(&cert);
+            if until < now {
+                out.push(format!("{}: certificate {who} has expired", k.label));
+            } else if until < d.valid_until {
+                out.push(format!(
+                    "{}: certificate {who} expires {}, before the manifest's valid_until {}",
+                    k.label,
+                    utc(until),
+                    utc(d.valid_until)
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub fn show(path: &Path, anchors: &crate::hw::Anchors) -> Result<String, String> {
     let d = load(path)?;
     let t = now();
@@ -187,6 +332,31 @@ pub fn show(path: &Path, anchors: &crate::hw::Anchors) -> Result<String, String>
             k.token,
             k.public_key.fingerprint()
         ));
+        if k.accepts_digest {
+            out.push_str("           accepts digests\n");
+        }
+        for c in &k.certificates {
+            use x509_cert::der::Decode;
+            let line = match x509_cert::Certificate::from_der(c) {
+                Ok(cert) => {
+                    let until = relay_core::certificates::not_after(&cert);
+                    format!(
+                        "certificate {}, until {}{}",
+                        relay_core::certificates::subject(&cert),
+                        utc(until),
+                        if until < t {
+                            "  (EXPIRED)"
+                        } else if until < d.valid_until {
+                            "  (before valid_until)"
+                        } else {
+                            ""
+                        }
+                    )
+                }
+                Err(e) => format!("certificate unreadable: {e}"),
+            };
+            out.push_str(&format!("           {line}\n"));
+        }
         if let Some(h) = &k.hardware_attestation {
             let line = match relay_core::verify_piv_attestation(
                 &h.chain,
