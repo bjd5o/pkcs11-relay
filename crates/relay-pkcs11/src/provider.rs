@@ -6,11 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use cryptoki_sys::*;
-use relay_core::request::{RequestContext, UnsignedRequest};
-use relay_core::seal::ReplyKey;
+use relay_core::request::RequestContext;
 use relay_core::{
-    verify_response, Algorithm, Error, Fingerprint, Manifest, ManifestKey, ManifestSigner,
-    Mechanism, Op, Outcome, Role,
+    Algorithm, Error, Fingerprint, Manifest, ManifestKey, ManifestSigner, Mechanism, Op, Role,
 };
 use zeroize::Zeroizing;
 
@@ -343,8 +341,8 @@ impl Provider {
         self.disc().manifest().cloned()
     }
 
-    /// One operation end to end: build and sign the request (core checks role, mechanism
-    /// and length first), submit, wait until our deadline, verify, open.
+    /// One operation end to end through relay-client: build and sign the request (core checks
+    /// role, mechanism and length first), submit, wait until our deadline, verify, open.
     pub fn run(
         &self,
         op: Op,
@@ -353,9 +351,6 @@ impl Provider {
         input: Vec<u8>,
     ) -> Result<Zeroizing<Vec<u8>>, Rv> {
         let manifest = self.manifest_snapshot().ok_or(CKR_DEVICE_ERROR)?;
-        let t = now();
-        let deadline = t + self.cfg.timeout_secs;
-        let reply = ReplyKey::generate();
         let consumer = std::env::current_exe()
             .ok()
             .and_then(|p| {
@@ -368,118 +363,19 @@ impl Provider {
             purpose: self.cfg.purpose.chars().take(255).collect(),
             consumer,
         };
-        let u = UnsignedRequest::new(
+        relay_client::operation::run(
+            &self.relay,
+            &manifest,
             &self.cfg.client_id,
             key,
             op,
             mechanism,
             input,
             ctx,
-            reply.public_bytes(),
-            t,
-            deadline,
+            self.cfg.timeout_secs,
+            self.cfg.skew_secs,
         )
-        .map_err(|e| rv(&e))?;
-        let req = u.clone().with_signature(
-            relay_core::signing::sign_checked(self.relay.key(), &u.to_be_signed()).map_err(
-                |e| {
-                    log::error(&format!("signing the request: {e}"));
-                    relay_core::error::ckr::DEVICE_ERROR as Rv
-                },
-            )?,
-        );
-        let id = hex::encode(req.fields.req_id);
-        log::info(&format!(
-            "request {id}: {} with {} on {}",
-            op.as_str(),
-            req.fields.mechanism.name(),
-            key.label
-        ));
-        match self.relay.post_cbor("/v1/requests", req.bytes()) {
-            Ok(r) if r.status == 202 => {}
-            Ok(r) => {
-                log::warn(&format!(
-                    "request {id} refused by the relay: HTTP {} {}",
-                    r.status,
-                    r.error_kind()
-                ));
-                return Err(CKR_DEVICE_ERROR);
-            }
-            Err(e) => {
-                // Failure handling: relay unreachable for a request fails immediately.
-                log::warn(&format!("relay unreachable for request {id}: {e}"));
-                return Err(CKR_DEVICE_ERROR);
-            }
-        }
-        loop {
-            let t = now();
-            if t >= deadline {
-                log::warn(&format!("request {id}: no answer before expires_at"));
-                return Err(CKR_FUNCTION_CANCELED);
-            }
-            let wait = (deadline - t).min(25);
-            let r = match self
-                .relay
-                .get(&format!("/v1/requests/{id}/result?wait={wait}"))
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    log::warn(&format!("request {id}: polling failed ({e}); retrying"));
-                    std::thread::sleep(std::time::Duration::from_secs(1));
-                    continue;
-                }
-            };
-            match r.status {
-                200 => {
-                    return match verify_response(
-                        &r.body,
-                        req.bytes(),
-                        &manifest,
-                        now(),
-                        self.cfg.skew_secs,
-                        reply,
-                    ) {
-                        Ok(Outcome::Approved(result)) => {
-                            log::info(&format!("request {id}: approved"));
-                            Ok(result)
-                        }
-                        Ok(o @ Outcome::Denied(reason)) => {
-                            log::warn(&format!(
-                                "request {id}: denied ({:?})",
-                                reason.map(|r| r.as_str())
-                            ));
-                            Err(o.ckr() as Rv)
-                        }
-                        Ok(o @ Outcome::Error(reason)) => {
-                            log::warn(&format!(
-                                "request {id}: approver reported an error ({:?})",
-                                reason.map(|r| r.as_str())
-                            ));
-                            Err(o.ckr() as Rv)
-                        }
-                        Err(e) => {
-                            if e.is_tampering() {
-                                log::error(&format!(
-                                    "request {id}: RESPONSE REJECTED, POSSIBLE TAMPERING: {e}"
-                                ));
-                            } else {
-                                log::warn(&format!("request {id}: response rejected: {e}"));
-                            }
-                            Err(rv(&e))
-                        }
-                    };
-                }
-                204 => continue,
-                404 => {
-                    log::warn(&format!("request {id}: expired at the relay"));
-                    return Err(CKR_FUNCTION_CANCELED);
-                }
-                s => {
-                    log::warn(&format!("request {id}: HTTP {s} {}", r.error_kind()));
-                    return Err(CKR_DEVICE_ERROR);
-                }
-            }
-        }
+        .map_err(|e| e.ckr() as Rv)
     }
 }
 

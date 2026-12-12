@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 pub mod discovery;
+pub mod operation;
 pub mod relay;
 
 /// Seconds since the Unix epoch, from the caller.
