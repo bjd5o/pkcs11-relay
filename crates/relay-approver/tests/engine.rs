@@ -38,10 +38,16 @@ fn fixture(window: u64) -> Fx {
 }
 
 fn fixture_with_grant(window: u64, grant_window: u64) -> Fx {
-    fixture_with(window, grant_window, Some(RateLimit::default()))
+    fixture_with(window, grant_window, Some(RateLimit::default()), false)
 }
 
-fn fixture_with(window: u64, grant_window: u64, rate_limit: Option<RateLimit>) -> Fx {
+/// `sign_accepts_digest` sets `accepts_digest` on the `sign` key.
+fn fixture_with(
+    window: u64,
+    grant_window: u64,
+    rate_limit: Option<RateLimit>,
+    sign_accepts_digest: bool,
+) -> Fx {
     let mut card = SoftCard::new(PIN);
     let attest = card.generate(slot(0x95), Algorithm::P256);
     let sign = card.generate(slot(0x9c), Algorithm::P256);
@@ -63,7 +69,10 @@ fn fixture_with(window: u64, grant_window: u64, rate_limit: Option<RateLimit>) -
         valid_until: NOW + 86_400 * 30,
         keys: vec![
             key(Role::Attest, "attest", 0x10, attest),
-            key(Role::Sign, "sign", 0x11, sign.clone()),
+            DraftKey {
+                accepts_digest: sign_accepts_digest,
+                ..key(Role::Sign, "sign", 0x11, sign.clone())
+            },
             key(Role::Sign, "elsewhere", 0x12, other),
             key(Role::Sign, "sign2", 0x13, sign2),
         ],
@@ -141,6 +150,19 @@ impl Fx {
             at + 90,
         )
         .unwrap();
+        let sig = self.client.sign(&r.to_be_signed());
+        (r.with_signature(sig).bytes().to_vec(), reply)
+    }
+
+    /// A request for `label` with any mechanism and input, past the local check (as a
+    /// modified provider would send it), signed by the client.
+    fn forged(&self, label: &str, at: u64, mech: Mechanism, input: &[u8]) -> (Vec<u8>, ReplyKey) {
+        let (bytes, reply) = self.request(label, at);
+        let mut r = relay_core::request::SignedRequest::decode(&bytes)
+            .unwrap()
+            .fields;
+        r.mechanism = mech;
+        r.input = input.to_vec();
         let sig = self.client.sign(&r.to_be_signed());
         (r.with_signature(sig).bytes().to_vec(), reply)
     }
@@ -995,8 +1017,46 @@ fn requests_that_fail_other_checks_do_not_count() {
 
 #[test]
 fn without_a_rate_limit_nothing_is_refused() {
-    let f = fixture_with(86_400, 7 * 86_400, None);
+    let f = fixture_with(86_400, 7 * 86_400, None, false);
     for _ in 0..12 {
         f.show(&f.request("sign", NOW + 5).0, NOW + 5);
     }
+}
+
+/// Failure handling row "Digest mechanism on a sign key without accepts_digest, sent anyway":
+/// the approver signs a `policy` denial. With `accepts_digest`, the digest is signed and the
+/// approval view carries it.
+#[test]
+fn digests_on_sign_keys_need_accepts_digest() {
+    let digest = [0x5a_u8; 32];
+
+    let f = fixture_with(86_400, 7 * 86_400, None, false);
+    let (req, reply) = f.forged("sign", NOW + 5, Mechanism::Ecdsa, &digest);
+    let r = refused(&f, &req, NOW + 5);
+    assert_eq!(r.reason(), Reason::Policy);
+    assert!(r.why.contains("MechanismInvalid"), "{}", r.why);
+    let denial = f.engine.sign_rejection(&r, NOW + 5).unwrap();
+    assert!(matches!(
+        f.outcome(&denial, &req, NOW + 5, reply),
+        Outcome::Denied(Some(Reason::Policy))
+    ));
+
+    let mut f = fixture_with(86_400, 7 * 86_400, None, true);
+    let (req, reply) = f.forged("sign", NOW + 5, Mechanism::Ecdsa, &digest);
+    let p = f.show(&req, NOW + 5);
+    let d = p.view.digest.as_ref().expect("the view carries the digest");
+    assert_eq!(d.hex, hex::encode(digest));
+    assert_eq!(
+        d.algorithm,
+        Some(relay_core::mechanism::DigestAlgorithm::Sha256)
+    );
+    assert_eq!(d.source, Some(relay_core::content::DigestSource::Length));
+    let resp = f.engine.approve(&p, &mut f.card, PIN, NOW + 6).unwrap();
+    let Outcome::Approved(sig) = f.outcome(&resp.response, &req, NOW + 6, reply) else {
+        panic!("not a signature")
+    };
+    assert_eq!(sig.len(), 64);
+    // A message mechanism still shows no digest.
+    let (req, _) = f.request("sign", NOW + 7);
+    assert!(f.show(&req, NOW + 7).view.digest.is_none());
 }

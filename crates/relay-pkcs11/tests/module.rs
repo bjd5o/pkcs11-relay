@@ -154,6 +154,83 @@ fn module_end_to_end() {
             .verify(rsa::Pkcs1v15Sign::new_unprefixed(), &di, &sig)
             .unwrap();
 
+        // sign keys with accepts_digest: the digest mechanisms too, beside the message ones.
+        let before = approved(&env);
+        let digest_ec = find(sa, CKO_PRIVATE_KEY, "sign-ec-digest").unwrap();
+        let sig = sign(sa, digest_ec, CKM_ECDSA, &digest).unwrap();
+        verify_ec(
+            &attr(
+                sa,
+                find(sa, CKO_PUBLIC_KEY, "sign-ec-digest").unwrap(),
+                CKA_EC_POINT,
+            ),
+            &digest,
+            &sig,
+            true,
+        );
+        sign(sa, digest_ec, CKM_ECDSA_SHA256, msg).unwrap();
+        let digest_rsa = find(sa, CKO_PRIVATE_KEY, "sign-rsa-digest").unwrap();
+        let sig = sign(sa, digest_rsa, CKM_RSA_PKCS, &di).unwrap();
+        rsa_key(sa, find(sa, CKO_PUBLIC_KEY, "sign-rsa-digest").unwrap())
+            .verify(rsa::Pkcs1v15Sign::new::<sha2::Sha256>(), &digest, &sig)
+            .unwrap();
+        assert_eq!(approved(&env) - before, 3);
+        // Still not a bare digest, a SHA-1 DigestInfo or a broken one: refused before sending.
+        let mut sha1_di = vec![
+            0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04,
+            0x14,
+        ];
+        sha1_di.extend_from_slice(&digest[..20]);
+        let sent = env.relay.metrics.requests_accepted.load(Ordering::SeqCst);
+        for bad in [&digest[..], &sha1_di, &di[..di.len() - 1]] {
+            assert_eq!(
+                sign(sa, digest_rsa, CKM_RSA_PKCS, bad),
+                Err(CKR_DATA_INVALID),
+                "{}",
+                hex::encode(bad)
+            );
+        }
+        assert_eq!(
+            env.relay.metrics.requests_accepted.load(Ordering::SeqCst),
+            sent,
+            "no request was sent"
+        );
+        // Sent anyway, a digest for a sign key without accepts_digest: the relay, which has
+        // the manifest, refuses it before queueing (the approver would deny it, `policy`).
+        let manifest = relay_core::Manifest::from_json_unverified(
+            &std::fs::read(env.dir.join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        let sign_key = manifest.keys.iter().find(|k| k.label == "sign-ec").unwrap();
+        let t = relay_test_approver::relay::now();
+        let mut forged = relay_core::request::UnsignedRequest::new(
+            relay_test_approver::fixtures::CLIENT_ID,
+            sign_key,
+            relay_core::Op::Sign,
+            relay_core::Mechanism::EcdsaSha256,
+            msg.to_vec(),
+            relay_core::request::RequestContext {
+                host: "module-test".into(),
+                purpose: "forged".into(),
+                consumer: "test".into(),
+            },
+            relay_core::seal::ReplyKey::generate().public_bytes(),
+            t,
+            t + 60,
+        )
+        .unwrap();
+        forged.mechanism = relay_core::Mechanism::Ecdsa;
+        forged.input = digest.to_vec();
+        assert_eq!(
+            post_to_relay(&env, &forged),
+            (400, "MechanismInvalid".into())
+        );
+        assert_eq!(
+            env.relay.metrics.requests_accepted.load(Ordering::SeqCst),
+            sent,
+            "nothing queued"
+        );
+
         // encrypt key: C_Encrypt in software, C_Decrypt through the relay.
         let enc_pub = find(sa, CKO_PUBLIC_KEY, "openbao-unseal").unwrap();
         let enc_priv = find(sa, CKO_PRIVATE_KEY, "openbao-unseal").unwrap();

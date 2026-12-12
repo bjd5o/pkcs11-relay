@@ -136,7 +136,24 @@ const SPECS: &[Spec] = &[
         role: Role::Auth,
         label: "auth-ed25519",
     },
+    Spec {
+        card: "a",
+        slot: 0x8e,
+        alg: Algorithm::P256,
+        role: Role::Sign,
+        label: "sign-ec-digest",
+    },
+    Spec {
+        card: "a",
+        slot: 0x8f,
+        alg: Algorithm::Rsa2048,
+        role: Role::Sign,
+        label: "sign-rsa-digest",
+    },
 ];
+
+/// The fixture's `sign` keys that also take digests (`keys[].accepts_digest`).
+const ACCEPTS_DIGEST: &[&str] = &["sign-ec-digest", "sign-rsa-digest"];
 
 /// Serial of the synthetic card that "generated" the fixture attest key.
 pub const ATTEST_SERIAL: u32 = 20_261_117;
@@ -219,7 +236,7 @@ pub fn generate(
             token: format!("softcard-{}", s.card),
             public_key: k.public_key(),
             certificates: Vec::new(),
-            accepts_digest: false,
+            accepts_digest: ACCEPTS_DIGEST.contains(&s.label),
             hardware_attestation: None,
         });
     }
@@ -335,6 +352,8 @@ pub fn generate(
         "auth-p384",
         "sign-ed25519",
         "auth-ed25519",
+        "sign-ec-digest",
+        "sign-rsa-digest",
     ]
     .iter()
     .map(|l| fp(l))
