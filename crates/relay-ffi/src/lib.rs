@@ -79,7 +79,9 @@ impl From<ApproverError> for RelayError {
             ApproverError::Invalid(m) => RelayError::Invalid { message: m },
             ApproverError::Relay(m) => RelayError::Relay { message: m },
             // The keychain extension's local route (step 7 gives these their own cases).
-            e @ (ApproverError::Abandoned | ApproverError::Store(_)) => RelayError::Invalid {
+            e @ (ApproverError::Abandoned
+            | ApproverError::Store(_)
+            | ApproverError::AuditNotQueued(_)) => RelayError::Invalid {
                 message: e.to_string(),
             },
         }

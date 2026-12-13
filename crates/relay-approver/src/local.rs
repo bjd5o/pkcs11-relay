@@ -6,9 +6,14 @@
 //! Only requests whose extension is still waiting are listed, and [`approve`] asks again
 //! inside the engine, just before the card is used, so a request left behind by a killed or
 //! replaced extension never runs.
+//!
+//! Each approval or denial is also queued for the relay's log ([`AuditQueue`]), after the
+//! answer is written. Rejections aren't: they stay in the app's local history, as on the relay
+//! route, where the relay logs its own refusals.
 
 use relay_core::store::{self, read_capped, Backend, ItemKind, ItemName, Waiters, MAX_ITEM_LEN};
 
+use crate::audit_queue::AuditQueue;
 use crate::{Approval, ApproverError, CardTransport, Engine, PendingRequest, Rejection};
 
 type Result<T> = std::result::Result<T, ApproverError>;
@@ -67,14 +72,24 @@ pub fn answer(store: &dyn Backend, req_id: [u8; 16], response: &[u8]) -> Result<
     }
 }
 
+/// Queue an answered pair for the relay's log.
+fn queue(audit: &AuditQueue, p: &PendingRequest, response: &[u8], now: u64) -> Result<()> {
+    audit
+        .push(p.request.bytes(), response, now)
+        .map_err(|e| ApproverError::AuditNotQueued(e.to_string()))
+}
+
 /// Approve a local request: [`Engine::approve_while`], asking the store whether the extension
-/// is still waiting (with the time from `clock` at each ask), then the response written back.
-/// [`ApproverError::Abandoned`] when it stopped waiting: then nothing ran and nothing is
-/// written.
+/// is still waiting (with the time from `clock` at each ask), then the response written back
+/// and queued for the relay's log. [`ApproverError::Abandoned`] when it stopped waiting: then
+/// nothing ran and nothing is written. [`ApproverError::AuditNotQueued`] when only the queuing
+/// failed.
+#[allow(clippy::too_many_arguments)]
 pub fn approve(
     engine: &Engine,
     store: &dyn Backend,
     waiters: &Waiters,
+    audit: &AuditQueue,
     p: &PendingRequest,
     card: &mut dyn CardTransport,
     pin: &[u8],
@@ -84,13 +99,21 @@ pub fn approve(
     let waiting = || still_waiting(store, waiters, id, clock());
     let a = engine.approve_while(p, card, pin, clock(), &waiting)?;
     answer(store, id, &a.response)?;
+    queue(audit, p, &a.response, clock())?;
     Ok(a)
 }
 
-/// Deny a local request: the signed denial is written back.
-pub fn deny(engine: &Engine, store: &dyn Backend, p: &PendingRequest, now: u64) -> Result<()> {
+/// Deny a local request: the signed denial is written back and queued for the relay's log.
+pub fn deny(
+    engine: &Engine,
+    store: &dyn Backend,
+    audit: &AuditQueue,
+    p: &PendingRequest,
+    now: u64,
+) -> Result<()> {
     let response = engine.deny(p, now)?;
-    answer(store, p.req_id(), &response)
+    answer(store, p.req_id(), &response)?;
+    queue(audit, p, &response, now)
 }
 
 /// Answer a local request that failed its checks with the signed denial, as the relay route

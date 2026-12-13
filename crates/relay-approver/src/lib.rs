@@ -12,6 +12,7 @@
 //! plaintext result never leaves [`Engine::approve`] except sealed to the client.
 #![forbid(unsafe_code)]
 
+pub mod audit_queue;
 pub mod grants;
 pub mod local;
 pub mod rate;
@@ -74,6 +75,10 @@ pub enum ApproverError {
     Abandoned,
     #[error("{0}")]
     Store(#[from] relay_core::store::StoreError),
+    /// A local request was answered, and the extension has its answer, but the pair couldn't
+    /// be queued for the relay's log.
+    #[error("answered, but not queued for the relay's log: {0}")]
+    AuditNotQueued(String),
 }
 
 type Result<T> = std::result::Result<T, ApproverError>;

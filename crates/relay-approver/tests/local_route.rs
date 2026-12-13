@@ -68,6 +68,8 @@ struct Fx {
     /// The Darwin notification state both sides share, and the app's liveness secret.
     liveness: Arc<MemoryLiveness>,
     secret: [u8; 32],
+    /// The app's queue for the relay's log.
+    audit: relay_approver::audit_queue::AuditQueue,
     clock: Arc<ManualClock>,
     created: Arc<Created>,
     sign_pk: PublicKey,
@@ -132,6 +134,12 @@ fn fixture() -> Fx {
         store: Arc::new(MemoryBackend::new()),
         liveness: Arc::new(MemoryLiveness::new()),
         secret: [0x5e; 32],
+        audit: relay_approver::audit_queue::AuditQueue::open(&{
+            let mut b = [0u8; 8];
+            relay_core::signing::random_bytes(&mut b);
+            std::env::temp_dir().join(format!("relay-local-route-{}", hex::encode(b)))
+        })
+        .unwrap(),
         clock: Arc::new(ManualClock(AtomicU64::new(NOW + 10))),
         created: Arc::new(Created::default()),
         sign_pk: sign,
@@ -237,6 +245,7 @@ impl Fx {
             &self.engine,
             &*self.store,
             &self.waiters(),
+            &self.audit,
             p,
             &mut self.card,
             PIN,
@@ -285,7 +294,7 @@ fn an_approved_signature_reaches_the_extension_and_answers_repeats() {
     f.listed(1);
     assert_eq!(f.created.0.load(Ordering::SeqCst), 2);
     let p = f.shown();
-    local::deny(&f.engine, &*f.store, &p, f.now()).unwrap();
+    local::deny(&f.engine, &*f.store, &f.audit, &p, f.now()).unwrap();
     assert!(later.join().unwrap().is_err());
 }
 
@@ -314,7 +323,7 @@ fn a_denial_answers_repeats_until_the_request_expires() {
     let ext = f.extension();
     let call = f.sign(&ext, b"m");
     let p = f.shown();
-    local::deny(&f.engine, &*f.store, &p, f.now()).unwrap();
+    local::deny(&f.engine, &*f.store, &f.audit, &p, f.now()).unwrap();
     let denied = |r: RunResult| {
         matches!(
             r,
@@ -573,4 +582,48 @@ fn a_store_failure_is_an_error_not_exists() {
     );
     assert!(store.list().unwrap().is_empty());
     assert_eq!(f.created.0.load(Ordering::SeqCst), 0);
+}
+
+/// Approvals and denials are queued for the relay's log, as the bytes handled; rejections and
+/// abandoned requests aren't.
+#[test]
+fn answers_are_queued_for_the_relays_log() {
+    use relay_approver::audit_queue::{AuditSink, Posted};
+    use std::cell::RefCell;
+    struct Sink(RefCell<Vec<(Vec<u8>, Vec<u8>)>>);
+    impl AuditSink for Sink {
+        fn post_local_audit(&self, request: &[u8], response: &[u8]) -> Posted {
+            self.0
+                .borrow_mut()
+                .push((request.to_vec(), response.to_vec()));
+            Posted::Logged
+        }
+    }
+    let mut f = fixture();
+    let ext = f.extension();
+    let call = f.sign(&ext, b"approved");
+    let w = f.listed(1)[0].clone();
+    let p = f.shown();
+    let a = f.approve(&p).unwrap();
+    call.join().unwrap().unwrap();
+    let call = f.sign(&ext, b"denied");
+    let p = f.shown();
+    local::deny(&f.engine, &*f.store, &f.audit, &p, f.now()).unwrap();
+    let _ = call.join();
+    // An abandoned one: nothing queued.
+    let call = f.sign(&ext, b"abandoned");
+    let p = f.shown();
+    f.waiters()
+        .mark(p.req_id(), f.now() - STALE_AFTER_SECS - 1)
+        .unwrap();
+    assert!(matches!(f.approve(&p), Err(ApproverError::Abandoned)));
+    f.clock.advance(TIMEOUT);
+    let _ = call.join();
+    assert_eq!(f.audit.len().unwrap(), 2);
+    let sink = Sink(RefCell::new(Vec::new()));
+    let r = f.audit.flush(&sink, f.now()).unwrap();
+    assert_eq!((r.logged, r.remaining), (2, 0));
+    let posted = sink.0.into_inner();
+    assert!(posted.contains(&(w.request.clone(), a.response.clone())));
+    assert!(f.audit.is_empty().unwrap());
 }
