@@ -167,6 +167,21 @@ Found during the gates; out of scope for the MVP.
 
     On Brian's Mac: `cargo test --workspace` and clippy pass; the Docker gate passes; `tests/macos-gate.sh` 23 of 23; `tests/sim-e2e.sh` and `tests/sim-provider.sh` pass. Not yet exercised: the queue through relay-ffi and the app (step 7)
   - [x] The relay keeps every removed client in `former_clients` (Brian, 2026-12-13), with `relay-server admin former-clients`. Tested for each way a client is removed, and for a revoked client refused after its revocation is pruned. The same gates pass.
+  - [x] Step 7, extension and app, built and tested in the simulator (2026-12-13); the device gate is open.
+    - `relay-core`: `PublicKey::sec_key_data` (the keychain's public key formats), `certificates::presentable` (no chain once the leaf has expired), `store::new_liveness_secret`.
+    - `relay_client::token`: the published settings items and `SharedConfig`; `token_keys` (empty when the manifest revokes the client); `KeychainToken`, which verifies the published manifest itself with the pinned signer, keeps its own rollback floor, and routes each operation to the local or relay route.
+    - `relay-ffi`: `KeychainExtension` for the extension (`keys`, `supports`, `run`), and on `Approver` the calls `attach_keychain`, `publish_keychain`, `detach_keychain`, `keychain_keys`, `pair_keychain`, `poll_keychain` and `flush_audit`. Local requests go to the same `approve` and `deny`. Pairings carry `own_keychain`: a pairing under this device's keychain id with another key can't be approved. Foreign traits for the shared items, liveness state, events and logging.
+    - Swift: the `RelayKeychain` extension target (iOS and macOS), with the token driver, session and error mapping; shared sources (keychain items, Darwin liveness, the extension's dual Enclave key); and the app's `KeychainFeature`: on and off, the token configuration with a lookup after each write, the store watched by Darwin notification plus a 10 s poll, macOS notifications, audit flushes, hiding after an answer on the Mac. Views: the Status section (switch, purpose, key count, turn-off with the revoke reminder), local requests in the inbox, "calling app unknown" on the approval screen, the own-keychain pairing.
+    - No App Group: everything shared is keychain items (decisions, 2026-12-13).
+    - Persistent tokens do work in the simulator. iOS shows its own "Token Access Request" the first time an app uses the token (decisions, 2026-12-13).
+    - Tests:
+      - `relay-ffi/tests/keychain_flow.rs` against a real relay: keys and formats, the own and an impostor pairing, the rollback floor, the local sign, deny, ECDH, a rejected request, timeouts, audit rows, the Mac relay route, revocation emptying the token, and detaching.
+      - `KeychainTests` (simulator): store semantics, liveness state, the driver registered.
+      - `tests/sim-e2e.sh` now also turns the keychain on, approves its pairing, and approves a `SecKeyCreateSignature` through the system keychain on the local route (from a test-card-only button in the app, since a UI-test runner can't hold the `com.apple.token` group); the signature verifies and the relay logs it.
+
+    On Brian's Mac: `cargo test --workspace` and clippy pass; the Docker gate passes; `tests/macos-gate.sh` 23 of 23; `tests/sim-e2e.sh` (with the keychain part) and `tests/sim-provider.sh` pass; the app and extension build for the iOS simulator, iOS devices and macOS.
+
+    Not done or not exercised: the device gate (plan, "Gate"); the relay route and notifications from the extension outside the Rust test; liveness and memory limits in a real extension on a device; starting the Mac app at login; the macOS unit test host (`TEST_HOST` has the iOS path; older than this step)
 
 ## Client grants (design `docs/client-grants.md`, approved 2026-11-18)
 

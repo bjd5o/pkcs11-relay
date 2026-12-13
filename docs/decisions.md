@@ -570,3 +570,33 @@ Decision:
 - `relay-server admin former-clients` lists the table as JSON lines.
 - A call signed by a removed client's key gets 403 `ClientRevoked`, not `UnpairedClient`, even after its revocation is pruned. Pairing again is unchanged: allowed once no live revocation names the key, and approved by a person as before. `GET /v1/clients/self` still answers 404 for an unknown key.
 - `POST /v1/audit/local` recognises a removed client's request from `former_clients` by the request's client id; for clients revoked before this change it still checks live revocations.
+
+## 2026-12-13: The extension and the app share keychain items, not an App Group (keychain extension, step 7)
+
+Context: the plan puts the extension's manifest in an App Group container. Since step 5 the store is the shared keychain access group (Brian, 2026-12-12), and nothing else needs a shared container.
+Decision:
+- **No App Group.** Everything the two processes share is a generic-password item in the shared access group `<team id>.<prefix>.relay-approver.shared` (data-protection keychain, after first unlock, this device only), under three services:
+  - `…keychain.store`, the request and response items (step 5);
+  - `…keychain.settings`, what the app publishes: `config` (client id, relay URL and CA, pinned manifest signer, attestation roots, host, purpose, timeout, skew; JSON with unknown fields refused), `manifest` and `manifest.asc` as the app last verified them, `local-keys` (the fingerprints this device's card holds, for the local route) and `liveness-secret`;
+  - `…keychain.client-key`, the extension's client key blobs.
+- **The extension publishes nothing.** Its only other writes are its rollback floor, `seen-manifest` and `seen-manifest.asc` under the settings service. It verifies the published manifest with the pinned signer from `config` against that floor, and writes the floor only after a manifest verifies. If the published one is refused, it falls back to the floor and logs "published manifest rejected". The floor is not authoritative: it only keeps a lower version from being used. The app can't verify the extension's choice, and needs to.
+- **The audit queue** stays in the app's own Application Support (`audit-queue/`), since only the app posts it.
+
+## 2026-12-13: The extension's client key is a dual key (keychain extension, step 7)
+
+Context: the plan says "a Secure Enclave P-256 key". Since the PQC work every device and client key is dual (decisions, 2026-12-06), and relay-client signs through `DeviceKey`.
+Decision: the extension's client key is P-256 plus ML-DSA-87, two CryptoKit Secure Enclave keys whose blobs are stored as one JSON item under the client-key service (after first unlock, this device only). P-256 rather than P-384 for the classical half, since that is what the Enclave offers; the warning for P-256 (departure 6) holds. Without an Enclave the feature can't be turned on; the simulator uses software keys, in the test-card build only. Turning the feature off deletes the item.
+
+## 2026-12-13: Pairing the extension, and what empties the token (keychain extension, step 7)
+
+Decision:
+- **Pairing:** turning the feature on registers the pending client `<device-id>-keychain` with the extension's key and the purpose text; this is the app's relay call that makes iOS ask for local network access. The inbox shows the pairing as "This device's keychain" when its key is the one this app holds, with no code to compare (`PairingInfo.own_keychain = true`). A pairing under that client id with any other key shows a warning and can't be approved (`false`, refused in relay-ffi too). A later pairing under the same id doesn't replace this device's own pending one.
+- **Token contents:** `keychain_keys` lists the manifest's sign, auth and encrypt keys that the extension's grant covers. It is empty, and the app removes the token configuration, when the manifest doesn't verify, when it revokes this client, or when the engine has a grant revocation for it (`Engine::client_revoked`). The app rewrites the configuration only when the key list or certificates changed, then looks the keys up and shows the count; fewer found than written is reported on the Status tab.
+- **Items:** a key with certificates gets a certificate item (and one per intermediate) and a key item made from the leaf; a key without one gets a bare key item with `publicKeyData` (the X9.63 point, or PKCS#1 for RSA), key type and size. `constraints` are always set, one per operation the role allows: sign for sign and auth, decrypt for RSA encrypt keys, key exchange for EC encrypt keys.
+- **Algorithms:** the extension maps only exact `SecKeyAlgorithm` matches to the relay's algorithms; anything else is unsupported, so the system tries no fallback.
+- **Errors to the caller:** unsupported and cancelled → `canceledByUser`, bad input → `badParameter`, corrupted → `corruptedData`, communication and not available → `communicationError`. A denial, a check's rejection and a timeout all look like a cancel to the caller.
+
+## 2026-12-13: iOS asks before an app uses the token (keychain extension, step 7)
+
+Context: found in the simulator test. The first time an app uses a token from another vendor's extension, iOS shows "Token Access Request: "<app>" would like to access a token provided by: "Relay Keychain"", with Don't Allow and OK. The app's `SecItemCopyMatching` waits on it.
+Decision: nothing to build; it is a second, system-owned check before ours, per calling app. Recorded so the device gate expects it, and because it partly answers "the calling app is unknown": iOS names the app in its own prompt, once. The approval screen still says the caller is unknown, since that prompt isn't repeated and the extension never learns its answer. Whether macOS shows the same prompt is a device check.
