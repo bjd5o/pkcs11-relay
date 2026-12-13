@@ -190,7 +190,7 @@ Found during the gates; out of scope for the MVP.
 
     The same gates pass.
   - [ ] Step 8, the device gate: prepared (2026-12-13), not run.
-    - `docs/keychain-gate.md`: the runbook, with setup, the six checks, and what to record.
+    - `docs/keychain-gate.md`: the runbook, with setup, the six checks, and what to record. Check 5c (phone off the local network) is skipped (Brian, 2026-12-13): it needs a relay reachable from outside the LAN.
     - `KeychainCaller` (iOS, iPadOS, macOS; not shipped): a stand-in app that finds the token's keys through the keychain, runs ECDSA (message or digest), RSA PKCS#1 v1.5, RSA-OAEP decrypt or ECDH, now or after a delay, and checks each result itself.
     - Found while preparing: another device approving the Mac's keychain pairing had no code to compare. `pair_keychain` now returns it, and the app's Keychain section shows it until the pairing is approved; the Rust test checks it matches the phone's.
     - The gate relay in git-ignored `gate-m5/ctk/`: a copy of the PQ gate relay, with an empty database, the manifest re-signed as version 6 with the throwaway signer, and a new certificate for the Mac's current address. It ran over localhost; reaching it over the LAN waits on macOS's firewall prompt for `relay-server`.

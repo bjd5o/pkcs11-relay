@@ -167,7 +167,7 @@ Record whether the extension kept waiting after the caller died (the request sti
   1. Stop `relay-server` (Ctrl-C).
   2. On the iPhone, run a local sign and approve it. It should verify, since the local route doesn't need the relay.
   3. Start the relay again with the same command. Within a minute the app's next poll posts the queued entry, and the relay logs "local operation logged".
-- **c. Off the local network (relay route):** with a relay on the LAN, a phone off the LAN can't reach it at all. This sub-check needs a relay reachable from outside, which this setup doesn't have. **Ask Brian** whether to skip it or set one up.
+- **c. Off the local network (relay route): skipped** (Brian, 2026-12-13). A phone off the LAN can't reach a relay on the LAN, and this gate has no relay reachable from outside.
 
 ### 6. Revocation [BRIAN]
 
