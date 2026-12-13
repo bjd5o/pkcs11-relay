@@ -150,18 +150,16 @@ final class SimEndToEnd: XCTestCase {
         XCTAssertTrue(sign.waitForExistence(timeout: 10))
         sign.tap()
         // The first time an app uses the token, iOS asks whether it may ("Token Access
-        // Request", shown by the system, not the app).
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let allow = springboard.alerts.buttons["OK"]
-        if allow.waitForExistence(timeout: 30) {
-            // A coordinate tap: the alert goes away under XCUITest's interruption handling,
-            // which leaves an element tap failing on a button that is no longer there.
-            allow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            XCTAssertTrue(allow.waitForNonExistence(timeout: 10), "token access allowed")
-        }
+        // Request", from com.apple.ctkui). XCUITest's default interruption handler answers it
+        // (OK) at the next tap in the app; tapping it here races that handler.
+        let ctkui = XCUIApplication(bundleIdentifier: "com.apple.ctkui")
+        let prompt = ctkui.alerts.firstMatch.waitForExistence(timeout: 30)
 
         // The person approves it in the app.
         app.tabBars.buttons["Requests"].tap()
+        if prompt {
+            XCTAssertTrue(ctkui.alerts.firstMatch.waitForNonExistence(timeout: 10), "token access answered")
+        }
         let request = element(app, "request-sign-ec")
         if !request.waitForExistence(timeout: 60) {
             app.tabBars.buttons["Status"].tap()

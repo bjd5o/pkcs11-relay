@@ -102,6 +102,8 @@ private struct TokenSignCheck: View {
             kSecAttrAccessGroup as String: kSecAttrAccessGroupToken,
             kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
             kSecAttrLabel as String: "sign-ec",
+            // This app's token only: another build's token may hold the same labels.
+            kSecAttrTokenID as String: "\(KeychainShare.classID):\(KeychainShare.instanceID)",
             kSecReturnRef as String: true,
         ]
         var out: CFTypeRef?
