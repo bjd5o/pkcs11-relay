@@ -398,7 +398,7 @@ impl Approver {
             .try_into()
             .map_err(|_| invalid("the liveness secret isn't 32 bytes"))?;
         let waiters = Arc::new(Waiters::new(Arc::new(State(liveness)), &secret));
-        *self.keychain.lock().expect("lock") = Some(KeychainSide {
+        *self.keychain.lock().expect("lock") = Some(Arc::new(KeychainSide {
             settings,
             store: Arc::new(Items(store)),
             waiters,
@@ -407,15 +407,14 @@ impl Approver {
             client_relay,
             host,
             purpose,
-        });
+        }));
         Ok(())
     }
 
     /// Publish the current manifest and key map for the extension again: call after
     /// `refresh_manifest`, `discover` and `enroll`. Does nothing while the keychain is off.
     pub fn publish_keychain(&self) -> Result<(), RelayError> {
-        let k = self.keychain.lock().expect("lock");
-        match k.as_ref() {
+        match self.keychain_side() {
             Some(k) => self.publish_to(&*k.settings, &k.host, &k.purpose),
             None => Ok(()),
         }
@@ -442,8 +441,7 @@ impl Approver {
     /// extension's client is revoked, in the manifest or by a revocation this device holds
     /// (the token is emptied).
     pub fn keychain_keys(&self) -> Vec<TokenKeyInfo> {
-        let k = self.keychain.lock().expect("lock");
-        let Some(k) = k.as_ref() else {
+        let Some(k) = self.keychain_side() else {
             return Vec::new();
         };
         if self.engine.client_revoked(k.client_key.fingerprint()) {
@@ -460,8 +458,9 @@ impl Approver {
     /// keychain pairing, which `approve_pairing` grants without a code comparison: the key
     /// must equal the one the app created.
     pub fn pair_keychain(&self) -> Result<PairingInfoOwn, RelayError> {
-        let k = self.keychain.lock().expect("lock");
-        let k = k.as_ref().ok_or_else(|| invalid("the keychain is off"))?;
+        let k = self
+            .keychain_side()
+            .ok_or_else(|| invalid("the keychain is off"))?;
         let client_id = keychain_client_id(&self.cfg.device_id)?;
         use base64::Engine as _;
         let body = serde_json::json!({
@@ -484,8 +483,7 @@ impl Approver {
     /// ones that fail are answered with the signed denial at once, so the extension stops
     /// waiting, and listed in `rejections`. Signs nothing else.
     pub fn poll_keychain(&self) -> Result<KeychainInbox, RelayError> {
-        let k = self.keychain.lock().expect("lock");
-        let Some(k) = k.as_ref() else {
+        let Some(k) = self.keychain_side() else {
             return Ok(KeychainInbox::default());
         };
         let t = now();
@@ -538,8 +536,7 @@ impl Approver {
 
     /// Post queued local answers to the relay's log, oldest first.
     pub fn flush_audit(&self) -> Result<AuditFlush, RelayError> {
-        let k = self.keychain.lock().expect("lock");
-        let Some(k) = k.as_ref() else {
+        let Some(k) = self.keychain_side() else {
             return Ok(AuditFlush {
                 logged: 0,
                 refused: vec![],
@@ -588,6 +585,12 @@ pub struct KeychainInbox {
 }
 
 impl Approver {
+    /// The keychain's handles, without holding the lock: no call below may run while it is
+    /// held, since `poll` takes it inside the `inflight` lock.
+    fn keychain_side(&self) -> Option<Arc<KeychainSide>> {
+        self.keychain.lock().expect("lock").clone()
+    }
+
     fn publish_to(
         &self,
         settings: &dyn Backend,
@@ -623,8 +626,7 @@ impl Approver {
         if client_id != own {
             return None;
         }
-        let k = self.keychain.lock().expect("lock");
-        Some(k.as_ref().is_some_and(|k| &k.client_key == key))
+        Some(self.keychain_side().is_some_and(|k| &k.client_key == key))
     }
 
     /// Approve or deny a local request; `None` when `id` isn't one.
@@ -635,15 +637,12 @@ impl Approver {
     ) -> Option<Result<crate::ApprovalOutcome, RelayError>> {
         let p = self.inflight.lock().expect("lock").local.remove(id)?;
         // Not held through the card operation: listing goes on meanwhile.
-        let (store, waiters, audit) = {
-            let k = self.keychain.lock().expect("lock");
-            let Some(k) = k.as_ref() else {
-                return Some(Err(invalid("the keychain is off")));
-            };
-            (k.store.clone(), k.waiters.clone(), k.audit.clone())
+        let Some(k) = self.keychain_side() else {
+            return Some(Err(invalid("the keychain is off")));
         };
+        let (store, waiters, audit) = (&k.store, &k.waiters, &k.audit);
         Some(match answer {
-            LocalAnswer::Deny => local::deny(&self.engine, &*store, &audit, &p, now())
+            LocalAnswer::Deny => local::deny(&self.engine, &**store, audit, &p, now())
                 .map(|_| crate::ApprovalOutcome {
                     approved: false,
                     card_error: None,
@@ -655,9 +654,9 @@ impl Approver {
                 .map_err(Into::into),
             LocalAnswer::Approve { card, pin } => local::approve(
                 &self.engine,
-                &*store,
-                &waiters,
-                &audit,
+                &**store,
+                waiters,
+                audit,
                 &p,
                 &mut crate::Card(card),
                 &pin,

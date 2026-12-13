@@ -611,7 +611,7 @@ pub struct Approver {
     /// What `GET /v1/clients` said about each client's host and last call (relay's word).
     client_hints: Mutex<HashMap<String, (String, u64)>>,
     /// The keychain extension's shared items, while the extension is on.
-    keychain: Mutex<Option<keychain::KeychainSide>>,
+    keychain: Mutex<Option<Arc<keychain::KeychainSide>>>,
 }
 
 #[uniffi::export]
