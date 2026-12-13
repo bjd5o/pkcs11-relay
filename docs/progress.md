@@ -181,7 +181,14 @@ Found during the gates; out of scope for the MVP.
 
     On Brian's Mac: `cargo test --workspace` and clippy pass; the Docker gate passes; `tests/macos-gate.sh` 23 of 23; `tests/sim-e2e.sh` (with the keychain part) and `tests/sim-provider.sh` pass; the app and extension build for the iOS simulator, iOS devices and macOS.
 
-    Not done or not exercised: the device gate (plan, "Gate"); the relay route and notifications from the extension outside the Rust test; liveness and memory limits in a real extension on a device; starting the Mac app at login; the macOS unit test host (`TEST_HOST` has the iOS path; older than this step)
+    Not done or not exercised: the device gate (plan, "Gate"); the relay route and notifications from the extension outside the Rust test; liveness and memory limits in a real extension on a device; the Enclave P-384 client key on a device; starting the Mac app at login
+  - [x] Follow-ups from Brian (2026-12-13):
+    - the extension's key is P-384 plus ML-DSA-87;
+    - a revoked client's requests are denied `client_revoked`;
+    - the local audit route needs no own-client check (decisions, 2026-12-13);
+    - the app's unit tests run on the Mac: `TEST_HOST` set for macOS, a `RelayApproverUnitTests` scheme without the iOS-only UI tests, and `tests/apple-unit.sh` (simulator and unsigned Mac) in CI's `apple-e2e` job.
+
+    The same gates pass.
 
 ## Client grants (design `docs/client-grants.md`, approved 2026-11-18)
 

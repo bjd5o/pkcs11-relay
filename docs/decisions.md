@@ -600,3 +600,18 @@ Decision:
 
 Context: found in the simulator test. The first time an app uses a token from another vendor's extension, iOS shows "Token Access Request: "<app>" would like to access a token provided by: "Relay Keychain"", with Don't Allow and OK. The app's `SecItemCopyMatching` waits on it.
 Decision: nothing to build; it is a second, system-owned check before ours, per calling app. Recorded so the device gate expects it, and because it partly answers "the calling app is unknown": iOS names the app in its own prompt, once. The approval screen still says the caller is unknown, since that prompt isn't repeated and the extension never learns its answer. Whether macOS shows the same prompt is a device check.
+
+## 2026-12-13: The extension's client key is P-384 plus ML-DSA-87 (replaces the P-256 half above)
+
+Context: Brian asked for P-384 as the classical half of the extension's dual key (2026-12-13), as for every other dual key.
+Decision: the extension's client key is an Enclave P-384 key (Security.framework, its "toid" blob stored; `Shared/EnclaveP384.swift`, now shared with the app's device keys) plus ML-DSA-87. Unlike the device keys there is no P-256 fallback: without an Enclave that makes P-384 keys the feature can't be turned on. The stored item is version 2; a version 1 (P-256) item is refused, and the app says to turn the keychain off and on.
+
+## 2026-12-13: A revoked client's requests are denied as `client_revoked`
+
+Context: after a signed grant revocation the approver deletes the client's grant, so its next request found no grant and was denied `client_not_granted`. Wire-format §6.2 already says `client_revoked` covers "a revocation". Brian agreed it should change (2026-12-13).
+Decision: when no grant is held for the request's client id, the engine checks whether a held revocation's client key signed the request (`request::signed_by`, as the relay does) with no newer grant for that key; if so the denial is `client_revoked`, otherwise `client_not_granted`. A request from an unknown key, or under a known id signed by another key, is still `client_not_granted`.
+
+## 2026-12-13: The local audit route doesn't check the device's own keychain client
+
+Context: an open item from step 6 asked whether `POST /v1/audit/local` should accept a pair only for the posting device's own keychain client. Brian asked how a device could come to post another client's request at all.
+Decision: no such check. A device answers locally only what its own extension writes to its own shared store. Any other client's request reaches a device only through the relay, which logs it when it is queued (`logged_requests`), so posting it as local gets 409 `DuplicateRequestId`. The remaining case is a client handing a signed request to a device out of band, which needs a compromised app or client. The relay already verifies both signatures, the grant and the key, so such a pair is a correctly logged operation. The check would also need the relay to tie a client to a device, which nothing in the protocol does. Closed.
