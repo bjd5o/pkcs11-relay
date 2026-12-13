@@ -159,6 +159,13 @@ Found during the gates; out of scope for the MVP.
     - Tests: 11 end-to-end tests in `relay-approver/tests/local_route.rs`; unit tests for names, marks, keys, the algorithm map and DER; a `store_items` fuzz target, run 60 s with no finding.
 
     On Brian's Mac: `cargo test --workspace` and clippy pass; the Docker gate passes (milestone 2 and 3 gates); `tests/macos-gate.sh` 23 of 23; `tests/sim-e2e.sh` and `tests/sim-provider.sh` pass. Not yet exercised: a real keychain backend, real notification state, the relay-ffi bindings and the Swift side (step 7)
+  - [x] Step 6, local audit (2026-12-13).
+    - `relay_core::response::verify_local_audit`: the relay's checks of a locally answered pair, with the request accepted up to 7 days past `expires_at`.
+    - `relay-server`: `POST /v1/audit/local`; a `logged_requests` table (request id as primary key, backfilled from an existing log) so each request id is logged once, whether it was relayed or answered locally; the relayed route also refuses an id already logged; the `local_audits_total` metric.
+    - `relay_approver::audit_queue`: the app's queue on disk, posted oldest first and dropped after 7 days with a report for the local history. `relay_approver::local::approve` and `deny` queue each answer.
+    - Tests: relay-core rules (`tests/local_audit.rs`); the queue (`relay-approver/tests/audit_queue.rs`, including a restart); against a real relay (`relay-test-approver/tests/local_audit.rs`): valid sign and denial pairs logged in full, a key exchange logged as hashes, replayed, mismatched, unsigned and foreign-device pairs, a relayed id, a 32 KiB message, the queue's posts, and a revoked client and device.
+
+    On Brian's Mac: `cargo test --workspace` and clippy pass; the Docker gate passes; `tests/macos-gate.sh` 23 of 23; `tests/sim-e2e.sh` and `tests/sim-provider.sh` pass. Not yet exercised: the queue through relay-ffi and the app (step 7)
 
 ## Client grants (design `docs/client-grants.md`, approved 2026-11-18)
 
