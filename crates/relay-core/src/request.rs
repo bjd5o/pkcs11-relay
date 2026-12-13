@@ -289,6 +289,17 @@ pub fn verify_request(
 /// for. With the relay's own verified manifest, a key it lists must also take the operation,
 /// mechanism and input ([`check_operation`]; a digest on a `sign` key without
 /// `accepts_digest` included). Hygiene only: the approver and the provider check everything
+/// Whether `bytes` is a request signed by `client_key`, whatever else is wrong with it: for the
+/// relay to tell a revoked client's request (its key is in a revocation, not in a pairing) from
+/// one by nobody it knows.
+pub fn signed_by(bytes: &[u8], client_key: &PublicKey) -> bool {
+    SignedRequest::decode(bytes).is_ok_and(|r| {
+        client_key
+            .verify_message(&r.fields.to_be_signed(), r.client_sig.as_bytes())
+            .is_ok()
+    })
+}
+
 /// themselves.
 pub fn verify_for_relay(
     bytes: &[u8],
@@ -299,6 +310,32 @@ pub fn verify_for_relay(
     now: u64,
     skew: u64,
 ) -> Result<SignedRequest> {
+    verify_for_relay_late(
+        bytes,
+        client_id,
+        client_key,
+        approved_keys,
+        manifest,
+        now,
+        skew,
+        0,
+    )
+}
+
+/// [`verify_for_relay`], accepting a request up to `late` seconds past its `expires_at`: for
+/// a pair the approver answered locally and posts afterwards
+/// ([`crate::response::verify_local_audit`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn verify_for_relay_late(
+    bytes: &[u8],
+    client_id: &str,
+    client_key: &PublicKey,
+    approved_keys: &[Fingerprint],
+    manifest: Option<&Manifest>,
+    now: u64,
+    skew: u64,
+    late: u64,
+) -> Result<SignedRequest> {
     let req = SignedRequest::decode(bytes).map_err(|e| Error::RequestInvalid(e.to_string()))?;
     let f = &req.fields;
     if f.client_id != client_id {
@@ -308,7 +345,7 @@ pub fn verify_for_relay(
     client_key
         .verify_message(&f.to_be_signed(), req.client_sig.as_bytes())
         .map_err(|_| Error::RequestSignatureInvalid)?;
-    if f.created_at > now.saturating_add(skew) || now > f.expires_at {
+    if f.created_at > now.saturating_add(skew) || now > f.expires_at.saturating_add(late) {
         return Err(Error::RequestExpired);
     }
     if !approved_keys.contains(&f.key_fingerprint) {
