@@ -13,14 +13,30 @@ struct PairingView: View {
 
     var body: some View {
         Form {
-            Section {
-                Text(pairing.code)
-                    .font(.system(.title2, design: .monospaced))
-                    .textSelection(.enabled)
-            } header: {
-                Text("Pairing code")
-            } footer: {
-                Text("The client printed a code to its log (`docker logs`, or over SSH). Approve only if every word matches.")
+            if pairing.ownKeychain == true {
+                Section {
+                    Label("This device's keychain", systemImage: "key.viewfinder")
+                        .accessibilityIdentifier("own-keychain")
+                } footer: {
+                    Text("Its key is the one this app created for the keychain, so there is no code to compare. Choose the keys apps on this device may ask for.")
+                }
+            } else if pairing.ownKeychain == false {
+                Section {
+                    Label("Not this device's keychain", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
+                } footer: {
+                    Text("This pairing uses this device's keychain name, but not the key this app created. It can't be approved.")
+                }
+            } else {
+                Section {
+                    Text(pairing.code)
+                        .font(.system(.title2, design: .monospaced))
+                        .textSelection(.enabled)
+                } header: {
+                    Text("Pairing code")
+                } footer: {
+                    Text("The client printed a code to its log (`docker logs`, or over SSH). Approve only if every word matches.")
+                }
             }
             Section("Client") {
                 LabeledContent("Id", value: pairing.clientId)
@@ -66,7 +82,8 @@ struct PairingView: View {
                     }
                 }
                 .accessibilityIdentifier("approve-pairing")
-                .disabled(chosen.isEmpty || pin.count < 6 || model.status?.pinFailed == true)
+                .disabled(chosen.isEmpty || pin.count < 6 || model.status?.pinFailed == true
+                    || pairing.ownKeychain == false)
             } footer: {
                 Text("Your YubiKey signs this client's grant, so the other approvers can answer it too.")
             }

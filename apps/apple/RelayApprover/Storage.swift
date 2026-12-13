@@ -120,6 +120,21 @@ enum Storage {
         try write(JSONEncoder().encode(StoredState(s)), "state.json")
     }
 
+    static func loadKeychain() -> KeychainSettings {
+        read("keychain.json").flatMap { try? JSONDecoder().decode(KeychainSettings.self, from: $0) }
+            ?? KeychainSettings()
+    }
+
+    static func saveKeychain(_ k: KeychainSettings) throws {
+        try write(JSONEncoder().encode(k), "keychain.json")
+    }
+
+    /// Local answers not yet in the relay's log (relay-ffi's audit queue). Not complete file
+    /// protection: the queue is written after an approval, which may finish while locked.
+    static var auditQueueDir: URL {
+        dir.appendingPathComponent("audit-queue", isDirectory: true)
+    }
+
     /// Forget everything (the keys are deleted separately).
     static func reset() {
         try? FileManager.default.removeItem(at: dir)

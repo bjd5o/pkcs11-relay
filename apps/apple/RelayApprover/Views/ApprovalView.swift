@@ -12,6 +12,15 @@ struct ApprovalView: View {
 
     var body: some View {
         Form {
+            if request.local {
+                Section {
+                    Label("An app on this device asks through the keychain.", systemImage: "app.badge")
+                        .accessibilityIdentifier("keychain-notice")
+                    Text("The keychain doesn't say which app is calling. Approve only what you just started yourself.")
+                } header: {
+                    Text("Calling app unknown")
+                }
+            }
             if let n = request.notice {
                 Section {
                     if n.firstOnDevice {

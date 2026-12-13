@@ -1,6 +1,7 @@
 // App state and every call into relay-ffi. All checks, signing and card logic are in Rust;
 // this file only sequences the person's actions: biometric, PIN, tap.
 
+import Combine
 import Foundation
 import LocalAuthentication
 import SwiftUI
@@ -26,6 +27,8 @@ final class AppModel: ObservableObject {
     /// Keys the first enrollment tap found, and what it read slot by slot.
     @Published private(set) var discovered: [KeyInfo]?
     @Published private(set) var discoveryReport = ""
+    /// The keychain extension's side (KeychainFeature.swift).
+    let keychain = KeychainFeature()
 
     private var deviceKey: EnclaveKey?
     private var authKey: EnclaveKey?
@@ -34,15 +37,21 @@ final class AppModel: ObservableObject {
     /// ends when the app goes to the background (wire-format §8.5).
     private var adminUnlockedAt: Date?
     private var pollTask: Task<Void, Never>?
+    /// Views that watch this model (the menu bar label) also see the keychain's changes.
+    private var keychainChanges: AnyCancellable?
 
     init() {
         setup = Storage.loadSetup()
+        keychainChanges = keychain.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         #if RELAY_TEST_CARD
         // Simulator end-to-end test only (tests/sim-e2e.sh): each run starts from scratch, and
         // the setup link arrives in the environment as if scanned.
         if let link = ProcessInfo.processInfo.environment["RELAY_TEST_LINK"] {
             Storage.reset()
             EnclaveKey.reset()
+            keychain.disable()
             setup = nil
             Task { await self.open(link: link) }
         }
@@ -106,6 +115,7 @@ final class AppModel: ObservableObject {
 
     func becameActive() {
         if preview == nil, setup == nil, busy != nil { linkRetryNow = true }
+        keychain.pollSoon()
     }
 
     func cancelSetup() {
@@ -125,6 +135,7 @@ final class AppModel: ObservableObject {
     }
 
     func reset() {
+        keychain.disable()
         pollTask?.cancel()
         approver = nil
         status = nil
@@ -150,6 +161,7 @@ final class AppModel: ObservableObject {
                 try Approver(config: config, deviceKey: device, authKey: auth, adminKey: admin, saved: saved)
             }
             self.approver = a
+            self.keychain.start(a, deviceId: config.deviceId)
             self.refresh()
             self.startPolling()
             if let t = self.pushToken { self.setPushToken(t) }
@@ -197,6 +209,8 @@ final class AppModel: ObservableObject {
         guard let a = approver else { return }
         status = a.status()
         try? Storage.saveState(a.savedState())
+        // The key map or the grants may have changed: the extension and the token follow.
+        keychain.publish()
     }
 
     // MARK: actions (biometric, then PIN, then tap)
@@ -249,6 +263,7 @@ final class AppModel: ObservableObject {
                 try a.approve(requestId: r.requestId, card: card, pin: pin)
             }
             self.dropRequest(r.requestId)
+            if r.local { self.keychain.answered(r) }
             self.refresh()
         }
         return outcome
@@ -261,6 +276,7 @@ final class AppModel: ObservableObject {
             defer { key.use(nil) }
             try await Self.background { try a.deny(requestId: r.requestId) }
             self.dropRequest(r.requestId)
+            if r.local { self.keychain.answered(r) }
         }
     }
 

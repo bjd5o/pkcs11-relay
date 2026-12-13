@@ -76,6 +76,7 @@ struct StatusView: View {
                         Text("Paired clients and the other approvers are on the Clients tab.")
                             .foregroundStyle(.secondary)
                     }
+                    KeychainSection()
                 }
                 Section {
                     Button("Start over", role: .destructive) { model.reset() }

@@ -3,21 +3,35 @@ import SwiftUI
 /// Pending requests and pairings, refreshed by the long-poll while the app is open.
 struct InboxView: View {
     @EnvironmentObject var model: AppModel
+    @EnvironmentObject var keychain: KeychainFeature
+
+    /// Relayed requests and this device's keychain requests, soonest to expire first.
+    private var requests: [RequestView] {
+        (model.inbox.requests + keychain.requests).sorted { $0.secondsLeft < $1.secondsLeft }
+    }
 
     var body: some View {
         NavigationStack {
             List {
-                if model.inbox.requests.isEmpty && model.inbox.pairings.isEmpty {
+                if keychain.returnHint {
+                    Section {
+                        Text("Done: return to the app that asked.")
+                        Button("OK") { keychain.returnHint = false }
+                    }
+                }
+                if requests.isEmpty && model.inbox.pairings.isEmpty {
                     Text("Nothing waiting. Requests appear here while the app is open.")
                         .foregroundStyle(.secondary)
                 }
-                if !model.inbox.requests.isEmpty {
+                if !requests.isEmpty {
                     Section("Requests") {
-                        ForEach(model.inbox.requests, id: \.requestId) { r in
+                        ForEach(requests, id: \.requestId) { r in
                             NavigationLink(value: r.requestId) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("\(r.operation) with \(r.keyLabel)").font(.headline)
-                                    Text("\(r.clientId) · claims: \(r.claimedPurpose)")
+                                    Text(r.local
+                                        ? "Keychain on this device · calling app unknown"
+                                        : "\(r.clientId) · claims: \(r.claimedPurpose)")
                                         .font(.subheadline).foregroundStyle(.secondary)
                                     Text("\(r.secondsLeft) s left").font(.caption)
                                 }
@@ -32,11 +46,26 @@ struct InboxView: View {
                             NavigationLink(value: "pair:" + p.clientId) {
                                 VStack(alignment: .leading) {
                                     Text(p.clientId).font(.headline)
-                                    Text(p.host).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(p.ownKeychain == true ? "This device's keychain" : p.host)
+                                        .font(.subheadline).foregroundStyle(.secondary)
                                 }
                             }
                             .accessibilityIdentifier("pairing-\(p.clientId)")
                         }
+                    }
+                }
+                if !keychain.rejections.isEmpty {
+                    Section {
+                        ForEach(keychain.rejections, id: \.requestId) { r in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(reasonText(r.reason)).font(.subheadline)
+                                Text(r.why).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    } header: {
+                        Text("Keychain requests refused")
+                    } footer: {
+                        Text("Each was answered with a denial at once.")
                     }
                 }
                 if model.inbox.rejected > 0 {
@@ -61,7 +90,7 @@ struct InboxView: View {
             .navigationDestination(for: String.self) { id in
                 if id.hasPrefix("pair:"), let p = model.inbox.pairings.first(where: { "pair:" + $0.clientId == id }) {
                     PairingView(pairing: p)
-                } else if let r = model.inbox.requests.first(where: { $0.requestId == id }) {
+                } else if let r = requests.first(where: { $0.requestId == id }) {
                     ApprovalView(request: r)
                 } else {
                     Text("This item is no longer pending.")
