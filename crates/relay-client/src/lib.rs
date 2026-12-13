@@ -18,6 +18,7 @@ pub mod keychain;
 pub mod local;
 pub mod operation;
 pub mod relay;
+pub mod token;
 
 /// Seconds since the Unix epoch, from the caller.
 pub trait Clock: Send + Sync {
