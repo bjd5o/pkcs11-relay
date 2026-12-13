@@ -476,6 +476,7 @@ impl Approver {
         Ok(PairingInfoOwn {
             client_id,
             fingerprint: k.client_key.fingerprint().as_str().to_string(),
+            code: relay_core::pairing::pairing_code(k.client_key.spki()),
         })
     }
 
@@ -575,6 +576,8 @@ impl Approver {
 pub struct PairingInfoOwn {
     pub client_id: String,
     pub fingerprint: String,
+    /// The code an approver on another device compares (its own device needs none).
+    pub code: String,
 }
 
 /// Local requests waiting for the person, and the ones refused this time.

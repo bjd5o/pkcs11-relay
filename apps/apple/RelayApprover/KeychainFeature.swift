@@ -18,6 +18,8 @@ import AppKit
 struct KeychainSettings: Codable, Equatable {
     var enabled = false
     var purpose = ""
+    /// The pairing code of the extension's key, for an approver on another device to compare.
+    var pairingCode: String?
 }
 
 @MainActor
@@ -82,7 +84,8 @@ final class KeychainFeature: ObservableObject {
         settings = KeychainSettings(enabled: true, purpose: purpose)
         do {
             try attach(a, key: key)
-            _ = try await AppModel.background { try a.pairKeychain() }
+            let own = try await AppModel.background { try a.pairKeychain() }
+            settings.pairingCode = own.code
             try Storage.saveKeychain(settings)
             startWatching()
         } catch {

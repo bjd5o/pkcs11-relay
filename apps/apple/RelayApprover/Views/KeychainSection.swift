@@ -19,8 +19,15 @@ struct KeychainSection: View {
                     Text(p).foregroundStyle(.red)
                 }
                 if !paired {
-                    Text("Approve the pairing for “This device's keychain” on the Requests tab to choose its keys.")
+                    Text("Approve the pairing for “This device's keychain” on the Requests tab to choose its keys, or on another device with a YubiKey.")
                         .foregroundStyle(.secondary)
+                    if let code = keychain.settings.pairingCode {
+                        LabeledContent("Pairing code") {
+                            Text(code).font(.system(.body, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                        .accessibilityIdentifier("keychain-pairing-code")
+                    }
                 }
                 #if RELAY_TEST_CARD
                 TokenSignCheck()

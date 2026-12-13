@@ -646,6 +646,10 @@ fn the_keychain_extension_end_to_end() {
         "another device's client: compare its code"
     );
     assert_eq!(p.fingerprint, mac_pairing.fingerprint);
+    assert_eq!(
+        p.code, mac_pairing.code,
+        "the Mac shows the code the phone compares"
+    );
     phone
         .approve_pairing(
             "brian-mac-keychain".into(),
