@@ -11,12 +11,19 @@ options:
 configFiles:
   Debug: Config/Base.xcconfig
   Release: Config/Base.xcconfig
+settings:
+  base:
+    # The keychain extension (docs/cryptotokenkit.md): the access group the app and the
+    # extension share (store, published settings, client key), and the token's class id.
+    RELAY_KEYCHAIN_GROUP: $(AppIdentifierPrefix)$(BUNDLE_ID_PREFIX).relay-approver.shared
+    RELAY_TOKEN_CLASS_ID: $(BUNDLE_ID_PREFIX).relay-approver.keychain
 targets:
   RelayApprover:
     type: application
     supportedDestinations: [iOS, macOS]
     sources:
       - RelayApprover
+      - Shared
       - path: Generated/bindings/relay_ffi.swift
         group: Generated
         # So xcodegen also runs when only RelayPKCS11 is built (tests/sim-provider.sh).
@@ -24,6 +31,9 @@ targets:
     dependencies:
       - framework: Generated/RelayFFI.xcframework
         embed: false
+      - target: RelayKeychain
+        embed: true
+        codeSign: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).relay-approver
@@ -38,6 +48,32 @@ targets:
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
         "EXCLUDED_ARCHS[sdk=macosx*]": x86_64
         ENABLE_PREVIEWS: YES
+  # The keychain extension: a persistent-token extension that is a client like the PKCS#11
+  # provider. It links RelayFFI itself (one Rust static library per binary).
+  RelayKeychain:
+    type: app-extension
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - RelayKeychain
+      - Shared
+      - path: Generated/bindings/relay_ffi.swift
+        group: Generated
+        optional: true
+    dependencies:
+      - framework: Generated/RelayFFI.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).relay-approver.keychain
+        INFOPLIST_FILE: RelayKeychain/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": RelayKeychain/iOS.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": RelayKeychain/iOS.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": RelayKeychain/macOS.entitlements
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+        "EXCLUDED_ARCHS[sdk=macosx*]": x86_64
   RelayApproverTests:
     type: bundle.unit-test
     supportedDestinations: [iOS, macOS]
