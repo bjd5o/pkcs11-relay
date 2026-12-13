@@ -22,6 +22,25 @@ const SCHEMA: &[&str] = &[
         grant_bytes BLOB NOT NULL,
         grant_seq INTEGER NOT NULL,
         last_seen INTEGER NOT NULL)",
+    // Every client ever removed, kept for good: its row as it was, when and why it went
+    // (`grant_revocation`, `manifest_revocation` or `admin`). A client id or key may appear
+    // more than once if it was paired again.
+    "CREATE TABLE IF NOT EXISTS former_clients (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        client_id TEXT NOT NULL,
+        public_key BLOB NOT NULL,
+        fingerprint TEXT NOT NULL,
+        host TEXT NOT NULL,
+        approved_keys TEXT NOT NULL,
+        approved_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        grant_bytes BLOB NOT NULL,
+        grant_seq INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        removed_at INTEGER NOT NULL,
+        removed_by TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS former_clients_id ON former_clients (client_id)",
+    "CREATE INDEX IF NOT EXISTS former_clients_fingerprint ON former_clients (fingerprint)",
     "CREATE TABLE IF NOT EXISTS devices (
         device_id TEXT PRIMARY KEY,
         device_key BLOB NOT NULL,
@@ -336,12 +355,130 @@ pub async fn revoke_client(db: &Db, r: &RevocationRecord, now: u64) -> R<()> {
     .bind(now as i64)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM clients WHERE fingerprint = ?")
-        .bind(&r.client_fingerprint)
-        .execute(&mut *tx)
-        .await?;
+    remove_clients(
+        &mut tx,
+        Which::Fingerprint(&r.client_fingerprint),
+        Removal::GrantRevocation,
+        now,
+    )
+    .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// Why a client was removed, as `former_clients.removed_by` records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    /// A revocation signed by an attest key (wire-format §12.3).
+    GrantRevocation,
+    /// The manifest's `revoked_clients`.
+    ManifestRevocation,
+    /// `relay-server admin clients revoke`.
+    Admin,
+}
+
+impl Removal {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Removal::GrantRevocation => "grant_revocation",
+            Removal::ManifestRevocation => "manifest_revocation",
+            Removal::Admin => "admin",
+        }
+    }
+}
+
+/// Which clients [`remove_clients`] removes.
+enum Which<'a> {
+    Id(&'a str),
+    Fingerprint(&'a str),
+}
+
+/// Copy the matching clients into `former_clients`, then delete them, in the caller's
+/// transaction. Returns how many went.
+async fn remove_clients(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    which: Which<'_>,
+    why: Removal,
+    now: u64,
+) -> R<u64> {
+    let (copy, delete, value) = match which {
+        Which::Id(v) => (
+            "INSERT INTO former_clients (client_id, public_key, fingerprint, host,
+               approved_keys, approved_by, created_at, grant_bytes, grant_seq, last_seen,
+               removed_at, removed_by)
+             SELECT client_id, public_key, fingerprint, host, approved_keys, approved_by,
+               created_at, grant_bytes, grant_seq, last_seen, ?, ?
+             FROM clients WHERE client_id = ?",
+            "DELETE FROM clients WHERE client_id = ?",
+            v,
+        ),
+        Which::Fingerprint(v) => (
+            "INSERT INTO former_clients (client_id, public_key, fingerprint, host,
+               approved_keys, approved_by, created_at, grant_bytes, grant_seq, last_seen,
+               removed_at, removed_by)
+             SELECT client_id, public_key, fingerprint, host, approved_keys, approved_by,
+               created_at, grant_bytes, grant_seq, last_seen, ?, ?
+             FROM clients WHERE fingerprint = ?",
+            "DELETE FROM clients WHERE fingerprint = ?",
+            v,
+        ),
+    };
+    sqlx::query(copy)
+        .bind(now as i64)
+        .bind(why.as_str())
+        .bind(value)
+        .execute(&mut **tx)
+        .await?;
+    Ok(sqlx::query(delete)
+        .bind(value)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected())
+}
+
+/// A removed client, as `former_clients` keeps it.
+#[derive(Debug, Clone, Serialize)]
+pub struct FormerClient {
+    #[serde(flatten)]
+    pub client: ClientRecord,
+    pub removed_at: i64,
+    pub removed_by: String,
+}
+
+/// Every removal of a client with this id, oldest first.
+pub async fn former_clients_by_id(db: &Db, id: &str) -> R<Vec<FormerClient>> {
+    let rows = sqlx::query("SELECT * FROM former_clients WHERE client_id = ? ORDER BY id")
+        .bind(id)
+        .fetch_all(db)
+        .await?;
+    Ok(rows.iter().map(former_from_row).collect())
+}
+
+/// Whether a client with this key was ever removed.
+pub async fn client_key_removed(db: &Db, fingerprint: &str) -> R<bool> {
+    Ok(
+        sqlx::query("SELECT 1 FROM former_clients WHERE fingerprint = ? LIMIT 1")
+            .bind(fingerprint)
+            .fetch_optional(db)
+            .await?
+            .is_some(),
+    )
+}
+
+/// Every removed client, oldest removal first.
+pub async fn list_former_clients(db: &Db) -> R<Vec<FormerClient>> {
+    let rows = sqlx::query("SELECT * FROM former_clients ORDER BY id")
+        .fetch_all(db)
+        .await?;
+    Ok(rows.iter().map(former_from_row).collect())
+}
+
+fn former_from_row(r: &sqlx::sqlite::SqliteRow) -> FormerClient {
+    FormerClient {
+        client: client_from_row(r),
+        removed_at: r.get("removed_at"),
+        removed_by: r.get("removed_by"),
+    }
 }
 
 /// Revocations still live at `now` (wire-format §12.3), oldest first.
@@ -394,13 +531,12 @@ pub async fn list_clients(db: &Db) -> R<Vec<ClientRecord>> {
         .collect())
 }
 
-pub async fn delete_client(db: &Db, id: &str) -> R<bool> {
-    Ok(sqlx::query("DELETE FROM clients WHERE client_id = ?")
-        .bind(id)
-        .execute(db)
-        .await?
-        .rows_affected()
-        > 0)
+/// Remove a client, keeping its record in `former_clients`.
+pub async fn delete_client(db: &Db, id: &str, why: Removal, now: u64) -> R<bool> {
+    let mut tx = db.begin().await?;
+    let n = remove_clients(&mut tx, Which::Id(id), why, now).await?;
+    tx.commit().await?;
+    Ok(n > 0)
 }
 
 /// The device whose relay-auth key has this fingerprint.

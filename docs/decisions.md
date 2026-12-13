@@ -561,3 +561,12 @@ Decision:
 - **Body limit:** this route allows three times `max_body_bytes` (192 KiB by default), since a pair carrying a 32 KiB message in base64 JSON exceeds 64 KiB.
 - **App queue:** one file per request id in the app's own container (not shared): magic, queue time, then the request and response, each with a 4-byte length. Each file is written to a temporary name and renamed into place. Approvals and denials are queued after the answer is written to the store; a queuing failure is `ApproverError::AuditNotQueued`, which says the extension has its answer. Rejections and abandoned requests aren't queued; the relay logs its own refusals only on the relayed route. A flush posts oldest first: 204 or 409 removes the entry; 400 or 403 keeps it and reports it, since the relay may yet learn a grant it lacks; anything else stops the flush. Entries older than 7 days are dropped, as are unreadable ones, and each is reported for a line in the local history.
 - **Open:** whether the relay should require the client id to be the posting device's own keychain client (`<device-id>-keychain`). The spec says "its own device's keychain client", but nothing ties a client to a device.
+
+## 2026-12-13: The relay keeps every removed client for good
+
+Context: the relay deleted a client's row when it was revoked by an attest key, revoked in the manifest, or removed with `relay-server admin clients revoke`. Only a grant revocation left a trace, and that is pruned once the grants it cancels have expired. Brian asked for a permanent record (2026-12-13).
+Decision:
+- A new `former_clients` table receives the client's row as it was (id, key, fingerprint, host, approved keys, approver, grant and timestamps), plus `removed_at` and `removed_by`: `grant_revocation`, `manifest_revocation` or `admin`. Each removal copies the row and deletes it in one transaction. Nothing deletes from `former_clients`. A client paired again and removed again gets a second row. Clients removed before this change have no row.
+- `relay-server admin former-clients` lists the table as JSON lines.
+- A call signed by a removed client's key gets 403 `ClientRevoked`, not `UnpairedClient`, even after its revocation is pruned. Pairing again is unchanged: allowed once no live revocation names the key, and approved by a person as before. `GET /v1/clients/self` still answers 404 for an unknown key.
+- `POST /v1/audit/local` recognises a removed client's request from `former_clients` by the request's client id; for clients revoked before this change it still checks live revocations.

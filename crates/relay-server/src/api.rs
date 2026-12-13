@@ -245,6 +245,9 @@ async fn authenticate_client(
         if db::client_key_revoked(&st.db, a.key.as_str(), now())
             .await
             .map_err(internal)?
+            || db::client_key_removed(&st.db, a.key.as_str())
+                .await
+                .map_err(internal)?
         {
             return Err(client_revoked());
         }
@@ -255,7 +258,7 @@ async fn authenticate_client(
         ));
     };
     if manifest_revokes_client(st, &a.key) {
-        db::delete_client(&st.db, &c.client_id)
+        db::delete_client(&st.db, &c.client_id, db::Removal::ManifestRevocation, now())
             .await
             .map_err(internal)?;
         tracing::warn!(
@@ -957,8 +960,24 @@ fn local_audit_invalid(detail: impl Into<String>) -> ApiError {
     err(StatusCode::BAD_REQUEST, "LocalAuditInvalid", detail)
 }
 
-/// Whether a live client revocation names the key that signed `request`.
-async fn signed_by_revoked_client(st: &AppState, request: &[u8]) -> ApiResult<bool> {
+/// Whether `request` was signed by a removed client's key: one `former_clients` holds under
+/// the request's client id, or one a live client revocation names (for clients removed before
+/// `former_clients` existed).
+async fn signed_by_revoked_client(
+    st: &AppState,
+    client_id: &str,
+    request: &[u8],
+) -> ApiResult<bool> {
+    for f in db::former_clients_by_id(&st.db, client_id)
+        .await
+        .map_err(internal)?
+    {
+        if let Ok(key) = PublicKey::from_spki(&f.client.public_key) {
+            if request::signed_by(request, &key) {
+                return Ok(true);
+            }
+        }
+    }
     for r in db::live_revocations(&st.db, now())
         .await
         .map_err(internal)?
@@ -1004,7 +1023,7 @@ async fn post_local_audit(
         .map_err(|e| local_audit_invalid(format!("request: {e}")))?
         .fields
         .client_id;
-    let revoked = || async { signed_by_revoked_client(&st, &req_bytes).await };
+    let revoked = || async { signed_by_revoked_client(&st, &client_id, &req_bytes).await };
     let Some(c) = db::client_by_id(&st.db, &client_id)
         .await
         .map_err(internal)?

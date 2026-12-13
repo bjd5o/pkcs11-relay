@@ -463,6 +463,51 @@ fn revoked_clients_and_devices_are_refused() {
     );
     assert!(row(&env.audit(), &req).is_empty());
 
+    // The relay keeps the removed client for good, even once its revocation is pruned.
+    let dir = env.dir.join("relay");
+    let former = env.rt.block_on(async {
+        let db = relay_server::db::open(&dir).await.unwrap();
+        relay_server::db::prune_revocations(&db, i64::MAX as u64)
+            .await
+            .unwrap();
+        assert!(relay_server::db::live_revocations(&db, now())
+            .await
+            .unwrap()
+            .is_empty());
+        relay_server::db::former_clients_by_id(&db, CLIENT_ID)
+            .await
+            .unwrap()
+    });
+    assert_eq!(former.len(), 1);
+    assert_eq!(former[0].removed_by, "grant_revocation");
+    assert_eq!(
+        former[0].client.public_key,
+        env.client.public_key().spki().to_vec()
+    );
+    assert_eq!(
+        phone.post(req.bytes(), &resp),
+        (403, "ClientRevoked".into()),
+        "still refused as revoked, from the permanent record"
+    );
+    let client = RelayClient::new(
+        &env.url,
+        Some(&env.ca),
+        Arc::new(
+            SoftwareKey::from_pkcs8_pem(
+                &std::fs::read_to_string(env.dir.join("client.pem")).unwrap(),
+            )
+            .unwrap(),
+        ),
+    )
+    .unwrap();
+    let r = client
+        .call("GET", "/v1/keys", b"", "application/octet-stream")
+        .unwrap();
+    assert_eq!(
+        (r.status, r.json()["error"].as_str()),
+        (403, Some("ClientRevoked"))
+    );
+
     // The device revoked in the manifest.
     let device_fp = phone.engine.device_key().fingerprint().clone();
     env.resign(|d| d.revoked_devices.push(device_fp));
@@ -470,5 +515,61 @@ fn revoked_clients_and_devices_are_refused() {
         phone.post(later.bytes(), &resp_l),
         (403, "DeviceRevoked".into())
     );
+    let _ = std::fs::remove_dir_all(&env.dir);
+}
+
+/// Every way a client leaves the relay keeps its record: by hand, then (paired again) through
+/// the manifest's `revoked_clients`.
+#[test]
+fn every_removal_keeps_the_client_on_record() {
+    let env = Env::start();
+    let mut phone = env.phone("phone");
+    env.pair(&mut phone, &["sign-ec"]);
+    let dir = env.dir.join("relay");
+    let former = || {
+        env.rt.block_on(async {
+            let db = relay_server::db::open(&dir).await.unwrap();
+            relay_server::db::former_clients_by_id(&db, CLIENT_ID)
+                .await
+                .unwrap()
+        })
+    };
+    env.rt.block_on(async {
+        let db = relay_server::db::open(&dir).await.unwrap();
+        relay_server::admin::revoke_client(&db, CLIENT_ID)
+            .await
+            .unwrap();
+    });
+    assert_eq!(former().len(), 1);
+    assert_eq!(former()[0].removed_by, "admin");
+    assert_eq!(
+        former()[0].client.approved_keys,
+        vec![env.key("sign-ec").fingerprint.to_string()]
+    );
+
+    // Paired again (from another device, whose engine has no grant for it yet), then revoked
+    // in the manifest: removed when it next calls.
+    let mut tablet = env.phone("tablet");
+    env.pair(&mut tablet, &["sign-ec"]);
+    let fp = env.client.public_key().fingerprint().clone();
+    env.resign(|d| d.revoked_clients.push(fp));
+    let client = RelayClient::new(
+        &env.url,
+        Some(&env.ca),
+        Arc::new(
+            SoftwareKey::from_pkcs8_pem(
+                &std::fs::read_to_string(env.dir.join("client.pem")).unwrap(),
+            )
+            .unwrap(),
+        ),
+    )
+    .unwrap();
+    let r = client
+        .call("GET", "/v1/keys", b"", "application/octet-stream")
+        .unwrap();
+    assert_eq!(r.status, 403);
+    let f = former();
+    assert_eq!(f.len(), 2, "both removals, in order");
+    assert_eq!(f[1].removed_by, "manifest_revocation");
     let _ = std::fs::remove_dir_all(&env.dir);
 }
