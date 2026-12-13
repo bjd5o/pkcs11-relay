@@ -1,6 +1,8 @@
 // The simulator end-to-end test, run by tests/sim-e2e.sh: a real relay on the host, the app with
 // relay-ffi's software test card, and `relay-test-approver sim-client` on the host as the client.
 // The test plays the person: enroll, approve the pairing, approve the decrypt with the PIN.
+// Then the keychain extension: turn it on, approve its own pairing, and approve a signature
+// that the system keychain asks for on the local route.
 
 import XCTest
 
@@ -100,6 +102,96 @@ final class SimEndToEnd: XCTestCase {
         }
         approve.tap()
         XCTAssertTrue(request.waitForNonExistence(timeout: 60), "approved and gone from the list")
+
+        try keychainSignature(app, pin: pin)
+    }
+
+    /// The keychain extension on the local route: `SecKeyCreateSignature` on the token's key
+    /// reaches the extension, the app shows the request and the person approves it.
+    private func keychainSignature(_ app: XCUIApplication, pin: String) throws {
+        // Turn the keychain on (it pairs the extension's key with the relay).
+        app.tabBars.buttons["Status"].tap()
+        let on = app.buttons["keychain-on"]
+        for _ in 0..<8 where !on.exists || !on.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(on.waitForExistence(timeout: 10))
+        on.tap()
+
+        // Its pairing: this device's own keychain, no code to compare.
+        app.tabBars.buttons["Requests"].tap()
+        let pairing = element(app, "pairing-sim-iphone-keychain")
+        XCTAssertTrue(pairing.waitForExistence(timeout: 60), "the keychain asked to pair")
+        pairing.tap()
+        XCTAssertTrue(element(app, "own-keychain").waitForExistence(timeout: 10))
+        let key = app.switches["key-sign-ec"]
+        XCTAssertTrue(key.waitForExistence(timeout: 10))
+        turnOn(key)
+        let pairingPin = app.secureTextFields["pairing-pin"]
+        for _ in 0..<6 where !pairingPin.exists || !pairingPin.isHittable {
+            app.swipeUp()
+        }
+        enterPIN(pin, into: pairingPin)
+        dismissKeyboard(app)
+        let approvePairing = app.buttons["approve-pairing"]
+        for _ in 0..<3 where !approvePairing.isHittable {
+            app.swipeUp()
+        }
+        approvePairing.tap()
+        XCTAssertTrue(pairing.waitForNonExistence(timeout: 60), "the keychain's pairing approved")
+
+        // An app asks the system keychain for a signature (the app's test button stands in
+        // for it), and the request comes to this app's inbox.
+        app.tabBars.buttons["Status"].tap()
+        let sign = app.buttons["keychain-test-sign"]
+        for _ in 0..<8 where !sign.exists || !sign.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(sign.waitForExistence(timeout: 10))
+        sign.tap()
+        // The first time an app uses the token, iOS asks whether it may ("Token Access
+        // Request", shown by the system, not the app).
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = springboard.alerts.buttons["OK"]
+        if allow.waitForExistence(timeout: 30) {
+            // A coordinate tap: the alert goes away under XCUITest's interruption handling,
+            // which leaves an element tap failing on a button that is no longer there.
+            allow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(allow.waitForNonExistence(timeout: 10), "token access allowed")
+        }
+
+        // The person approves it in the app.
+        app.tabBars.buttons["Requests"].tap()
+        let request = element(app, "request-sign-ec")
+        if !request.waitForExistence(timeout: 60) {
+            app.tabBars.buttons["Status"].tap()
+            XCTFail("the keychain request is not listed:\n\(app.debugDescription)")
+            return
+        }
+        request.tap()
+        XCTAssertTrue(element(app, "keychain-notice").waitForExistence(timeout: 10))
+        let pin2 = app.secureTextFields["pin"]
+        for _ in 0..<6 where !pin2.exists || !pin2.isHittable {
+            app.swipeUp()
+        }
+        enterPIN(pin, into: pin2)
+        dismissKeyboard(app)
+        let approve = app.buttons["approve"]
+        for _ in 0..<3 where !approve.isHittable {
+            app.swipeUp()
+        }
+        approve.tap()
+
+        // The signature came back to the calling code and verifies with the token's key.
+        app.tabBars.buttons["Status"].tap()
+        let result = app.staticTexts["keychain-test-result"]
+        for _ in 0..<8 where !result.exists || !result.isHittable {
+            app.swipeUp()
+        }
+        let verified = NSPredicate(format: "label == 'verified'")
+        let r = XCTWaiter().wait(
+            for: [XCTNSPredicateExpectation(predicate: verified, object: result)], timeout: 90)
+        XCTAssertEqual(r, .completed, "keychain signature: \(result.exists ? result.label : "no result")")
     }
 
     // Tap a text field until it has keyboard focus, then type. On a slow, freshly booted

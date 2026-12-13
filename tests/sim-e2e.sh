@@ -3,6 +3,8 @@
 # in the iOS simulator with relay-ffi's software test card, and `relay-test-approver
 # sim-client` as the client. The UI test enrolls, approves the pairing and approves one
 # RSA-OAEP decrypt with the PIN; the client checks the plaintext as the provider would.
+# Then the keychain extension (plan step 7): the test turns it on, approves its pairing, and
+# approves a signature asked for through the system keychain, answered on the local route.
 #
 #   tests/sim-e2e.sh [simulator name]     (default: an iPhone on the newest runtime the SDK covers)
 # Needs: Xcode, the project Flox environment (Rust with the iOS targets, xcodegen), python3. No YubiKey.
