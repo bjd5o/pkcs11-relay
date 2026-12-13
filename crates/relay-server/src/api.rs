@@ -46,6 +46,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/requests", post(submit_request))
         .route("/v1/requests/{id}/result", get(get_result))
         .route("/v1/requests/{id}/response", post(post_response))
+        // A request and its response together: up to three times the usual body.
+        .route(
+            "/v1/audit/local",
+            post(post_local_audit).layer(DefaultBodyLimit::max(limit.saturating_mul(3))),
+        )
         .route("/v1/clients/pending", post(pending_client))
         .route("/v1/clients/self", get(client_self))
         .route("/v1/clients", get(list_clients))
@@ -709,6 +714,17 @@ async fn submit_request(
             "no registered device operates this key",
         ));
     }
+    if db::request_logged(&st.db, &hex::encode(f.req_id))
+        .await
+        .map_err(internal)?
+    {
+        Metrics::inc(&st.metrics.requests_rejected);
+        return Err(err(
+            StatusCode::CONFLICT,
+            "DuplicateRequestId",
+            "request id already used",
+        ));
+    }
     {
         let mut inner = st.lock();
         if inner.seen.contains_key(&f.req_id) {
@@ -751,7 +767,9 @@ async fn submit_request(
         purpose = f.context.purpose,
         "request queued"
     );
-    audit(&st, request_audit("request", &req)).await;
+    if let Err(e) = db::audit_once(&st.db, &request_audit("request", &req)).await {
+        tracing::error!(error = %e, "audit write failed");
+    }
     ring(&st, devices);
     Ok((
         StatusCode::ACCEPTED,
@@ -924,6 +942,158 @@ async fn post_response(
         req_id = hex::encode(id),
         status = status.as_str(),
         "response accepted"
+    );
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalAuditBody {
+    request: String,
+    response: String,
+}
+
+fn local_audit_invalid(detail: impl Into<String>) -> ApiError {
+    err(StatusCode::BAD_REQUEST, "LocalAuditInvalid", detail)
+}
+
+/// Whether a live client revocation names the key that signed `request`.
+async fn signed_by_revoked_client(st: &AppState, request: &[u8]) -> ApiResult<bool> {
+    for r in db::live_revocations(&st.db, now())
+        .await
+        .map_err(internal)?
+    {
+        // Stored only after its signature checked (`post_revocation`).
+        let Ok(rev) = ClientRevocation::decode(&r.revocation) else {
+            continue;
+        };
+        if request::signed_by(request, &rev.fields.client_key) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `POST /v1/audit/local` (wire-format §10): a request this device answered for its own
+/// keychain client without the relay, with the response, for the audit log. Checked as a
+/// relayed pair would be; logged once per request id.
+async fn post_local_audit(
+    State(st): S,
+    h: HeaderMap,
+    m: Method,
+    uri: OriginalUri,
+    body: Bytes,
+) -> ApiResult<Response> {
+    signer_gate(&st)?;
+    let a = parse_auth(&h)?;
+    let d = db::device_by_auth_fingerprint(&st.db, a.key.as_str())
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| {
+            err(
+                StatusCode::UNAUTHORIZED,
+                "UnknownDevice",
+                "key is not a registered device",
+            )
+        })?;
+    let d = authenticate_device(&st, &h, &m, &uri, &body, &d.device_id).await?;
+    let b: LocalAuditBody =
+        serde_json::from_slice(&body).map_err(|e| local_audit_invalid(format!("body: {e}")))?;
+    let (req_bytes, resp_bytes) = (b64d(&b.request, "request")?, b64d(&b.response, "response")?);
+    let client_id = SignedRequest::decode(&req_bytes)
+        .map_err(|e| local_audit_invalid(format!("request: {e}")))?
+        .fields
+        .client_id;
+    let revoked = || async { signed_by_revoked_client(&st, &req_bytes).await };
+    let Some(c) = db::client_by_id(&st.db, &client_id)
+        .await
+        .map_err(internal)?
+    else {
+        if revoked().await? {
+            return Err(client_revoked());
+        }
+        return Err(local_audit_invalid("no paired client with this id"));
+    };
+    let client_key = PublicKey::from_spki(&c.public_key).map_err(internal)?;
+    if manifest_revokes_client(&st, client_key.fingerprint()) {
+        return Err(client_revoked());
+    }
+    let approved: Vec<Fingerprint> = c
+        .approved_keys
+        .iter()
+        .filter_map(|k| Fingerprint::parse(k).ok())
+        .collect();
+    let device_key = PublicKey::from_spki(&d.device_key).map_err(internal)?;
+    let t = now();
+    let view = view(&st);
+    let manifest = match &view {
+        crate::trust::View::Valid(m) => Some(m.as_ref()),
+        _ => None,
+    };
+    let (req, resp) = match response::verify_local_audit(
+        &req_bytes,
+        &resp_bytes,
+        &c.client_id,
+        &client_key,
+        &approved,
+        manifest,
+        &device_key,
+        t,
+        st.cfg.skew_secs,
+    ) {
+        Ok(pair) => pair,
+        Err(relay_core::Error::RequestSignatureInvalid) if revoked().await? => {
+            // Signed by this client id's earlier key, since revoked.
+            return Err(client_revoked());
+        }
+        Err(e @ relay_core::Error::KeyNotApproved) => return Err(e.into()),
+        Err(e) => return Err(local_audit_invalid(format!("{e} ({})", e.kind()))),
+    };
+    let f = &req.fields;
+    if f.expires_at - f.created_at > st.cfg.max_ttl_secs {
+        return Err(local_audit_invalid(
+            "expires_at exceeds the relay's max TTL",
+        ));
+    }
+    // The posting device must operate the key. Not whether its attestation is current: the
+    // post may come days later, from the queue.
+    if !d.advertises(&f.key_fingerprint.to_string()) {
+        return Err(local_audit_invalid("this device does not operate the key"));
+    }
+    let duplicate = || {
+        err(
+            StatusCode::CONFLICT,
+            "DuplicateRequestId",
+            "request id already pending or logged",
+        )
+    };
+    if st.lock().seen.contains_key(&f.req_id) {
+        return Err(duplicate());
+    }
+    let status = resp.fields.status;
+    let mut e = request_audit("local_response", &req);
+    e.device_id = Some(d.device_id.clone());
+    e.status = Some(status.as_str().into());
+    e.reason = resp.fields.reason.map(|r| r.as_str().into());
+    if confidential(&req) {
+        e.detail = Some(format!(
+            "request_sha256={}; response_sha256={}",
+            hex::encode(req.hash()),
+            hex::encode(Sha256::digest(&resp_bytes))
+        ));
+    } else {
+        e.response = Some(resp_bytes.clone());
+    }
+    if !db::audit_once(&st.db, &e).await.map_err(internal)? {
+        return Err(duplicate());
+    }
+    Metrics::inc(&st.metrics.local_audits);
+    tracing::info!(
+        device_id = d.device_id,
+        client_id = c.client_id,
+        req_id = hex::encode(f.req_id),
+        status = status.as_str(),
+        "local operation logged"
     );
     Ok(StatusCode::NO_CONTENT.into_response())
 }

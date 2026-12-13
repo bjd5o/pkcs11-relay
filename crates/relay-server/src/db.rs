@@ -56,6 +56,12 @@ const SCHEMA: &[&str] = &[
         request BLOB,
         response BLOB)",
     "CREATE INDEX IF NOT EXISTS audit_ts ON audit (ts)",
+    // Request ids the audit log holds an operation for, relayed (`request`) or answered on the
+    // device (`local_response`), so each is logged once (wire-format §10).
+    "CREATE TABLE IF NOT EXISTS logged_requests (
+        req_id TEXT PRIMARY KEY,
+        event TEXT NOT NULL,
+        ts INTEGER NOT NULL)",
     // Setup links already used to admit a device (wire-format §11.3), by SHA-256 of their
     // signed bytes. Kept when the device is revoked.
     "CREATE TABLE IF NOT EXISTS used_setup_links (
@@ -101,6 +107,22 @@ pub async fn open(data_dir: &Path) -> Result<Db, String> {
             .execute(&pool)
             .await
             .map_err(|e| e.to_string())?;
+    }
+    // A log from before `logged_requests` existed: record the requests it already holds, once.
+    let empty: i64 = sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM logged_requests)")
+        .fetch_one(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    if empty != 0 {
+        sqlx::query(
+            "INSERT OR IGNORE INTO logged_requests (req_id, event, ts)
+             SELECT req_id, event, MIN(ts) FROM audit
+             WHERE event IN ('request', 'local_response') AND req_id IS NOT NULL
+             GROUP BY req_id",
+        )
+        .execute(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
     }
     Ok(pool)
 }
@@ -614,6 +636,10 @@ fn b64_opt<S: serde::Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::
 }
 
 pub async fn audit(db: &Db, e: &AuditEvent) -> R<()> {
+    insert_audit(db, e).await
+}
+
+async fn insert_audit<'e>(x: impl sqlx::SqliteExecutor<'e>, e: &AuditEvent) -> R<()> {
     sqlx::query(
         "INSERT INTO audit (ts, event, client_id, device_id, req_id, key_fingerprint, op, mechanism, host, purpose,
            consumer, input_sha256, status, reason, detail, request, response)
@@ -636,9 +662,43 @@ pub async fn audit(db: &Db, e: &AuditEvent) -> R<()> {
     .bind(&e.detail)
     .bind(&e.request)
     .bind(&e.response)
-    .execute(db)
+    .execute(x)
     .await?;
     Ok(())
+}
+
+/// Whether the audit log already holds an operation with this request id.
+pub async fn request_logged(db: &Db, req_id: &str) -> R<bool> {
+    Ok(
+        sqlx::query("SELECT 1 FROM logged_requests WHERE req_id = ?")
+            .bind(req_id)
+            .fetch_optional(db)
+            .await?
+            .is_some(),
+    )
+}
+
+/// Log `e`, an operation's first row (`request` or `local_response`), unless its request id is
+/// logged already: then nothing is written and the result is `false`.
+pub async fn audit_once(db: &Db, e: &AuditEvent) -> R<bool> {
+    let mut tx = db.begin().await?;
+    let fresh = sqlx::query(
+        "INSERT INTO logged_requests (req_id, event, ts) VALUES (?, ?, ?)
+         ON CONFLICT(req_id) DO NOTHING",
+    )
+    .bind(&e.req_id)
+    .bind(&e.event)
+    .bind(e.ts)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if !fresh {
+        return Ok(false);
+    }
+    insert_audit(&mut *tx, e).await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 pub async fn audit_since(db: &Db, since: i64) -> R<Vec<AuditEvent>> {
