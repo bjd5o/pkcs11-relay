@@ -166,6 +166,8 @@ jobs:
       - run: tests/sim-e2e.sh
         env:
           RELAY_TEST_LOGS: ${{ runner.temp }}/sim-e2e-logs
+      # The app's unit tests, in the simulator and on the Mac (frameworks and project from sim-e2e).
+      - run: tests/apple-unit.sh
       # The test's, relay's and client's logs, when the test fails.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
