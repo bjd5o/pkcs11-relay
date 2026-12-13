@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod grants;
+pub mod local;
 pub mod rate;
 pub mod relay;
 pub mod setup;
@@ -67,6 +68,12 @@ pub enum ApproverError {
     Invalid(String),
     #[error("relay: {0}")]
     Relay(String),
+    /// A local request whose extension stopped waiting before the card was used: nothing ran
+    /// and nothing is answered.
+    #[error("the keychain request was abandoned: nothing was done")]
+    Abandoned,
+    #[error("{0}")]
+    Store(#[from] relay_core::store::StoreError),
 }
 
 type Result<T> = std::result::Result<T, ApproverError>;
@@ -810,6 +817,21 @@ impl Engine {
         pin: &[u8],
         now: u64,
     ) -> Result<Approval> {
+        self.approve_while(p, card, pin, now, &|| true)
+    }
+
+    /// [`approve`](Self::approve) for a request someone must still be waiting for (the
+    /// keychain extension's local route): `waiting` is asked just before the card session and
+    /// again right before the card operation, after the PIN. If it says no, nothing more is
+    /// done on the card, no response is made, and the result is [`ApproverError::Abandoned`].
+    pub fn approve_while(
+        &self,
+        p: &PendingRequest,
+        card: &mut dyn CardTransport,
+        pin: &[u8],
+        now: u64,
+        waiting: &dyn Fn() -> bool,
+    ) -> Result<Approval> {
         let req = &p.request;
         // Answered from here on, whatever the card does.
         self.rate.lock().expect("lock").finish(&p.req_id());
@@ -857,21 +879,28 @@ impl Engine {
         } else {
             None
         };
+        if !waiting() {
+            return Err(ApproverError::Abandoned);
+        }
         let ran = piv::in_session(card, |c| {
             piv::select(c)?;
             if let Err(e) = piv::verify_pin(c, pin) {
                 self.note_pin(&e);
                 return Err(e);
             }
+            if !waiting() {
+                return Ok(None);
+            }
             let result = piv::perform(c, p.slot, p.alg, &req.fields.mechanism, &req.fields.input)?;
             let renewed = renewal.map(|(slot, st)| piv::sign_attestation(c, slot, st));
             let grant = grant_renewal
                 .clone()
                 .map(|(slot, g)| piv::sign_grant(c, slot, g));
-            Ok((result, renewed, grant))
+            Ok(Some((result, renewed, grant)))
         });
         match ran {
-            Ok((result, renewed, grant)) => {
+            Ok(None) => return Err(ApproverError::Abandoned),
+            Ok(Some((result, renewed, grant))) => {
                 // Approving accepts the client on this device.
                 self.grants
                     .lock()

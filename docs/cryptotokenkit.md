@@ -15,9 +15,9 @@ The iPadOS static library and sample app in milestone 7 Part B stay: an app that
 - The approver app gains a **persistent-token extension**. It exposes one token holding the manifest's `sign`, `auth` and `encrypt` keys, with a certificate for each key that has one in the manifest.
 - The extension is a **client**, like the PKCS#11 provider: its own client identity key, paired and granted like any other client. It builds the same signed request envelope, and it verifies the response with the same `relay-core` functions.
 - **Two routes for a request:**
-  - **Local:** this device's own approver app operates the key. The extension hands the signed request to the app through the shared App Group container, posts a notification, and waits. The person taps the notification, approves in the app (Face ID, PIN, NFC tap or USB), and the app hands back the signed response. No relay leg; the app posts the request and the response to the relay afterwards for the audit log.
+  - **Local:** this device's own approver app operates the key. The extension hands the signed request to the app through the shared store (below), posts a notification, and waits. The person taps the notification, approves in the app (Face ID, PIN, NFC tap or USB), and the app hands back the signed response. No relay leg; the app posts the request and the response to the relay afterwards for the audit log.
   - **Relay:** some other approver operates the key. The extension posts the request to the relay and waits, as the provider does.
-- **Nothing new to trust.** A local request is checked by the app's engine exactly as a relayed one is (grant, replay cache, role, rate limit), and a local response is verified by the extension exactly as the provider verifies one. The result travels sealed to a one-time reply key, so no plaintext or signature touches the shared container in the clear.
+- **Nothing new to trust.** A local request is checked by the app's engine exactly as a relayed one is (grant, replay cache, role, rate limit), and a local response is verified by the extension exactly as the provider verifies one. The result travels sealed to a one-time reply key, so no plaintext or signature touches the shared store in the clear.
 
 ## Background: how Yubico's extension does the hand-off
 
@@ -109,23 +109,22 @@ The extension submits the request to the relay and waits on the long-poll, as th
 
 ### The shared store
 
-A directory in the App Group container (on the Mac the group id must start with the team id, or the system refuses the extension access **(prototype)**), files protected until first unlock (`completeUntilFirstUserAuthentication`), so a background caller works while the device is locked. That class is acceptable because the files hold only what the relay sees on the relay route: signed requests and sealed responses. One record per operation, named by `SHA-256(key fingerprint ‖ algorithm ‖ input)`:
+Generic-password items in a keychain access group the app and the extension share, accessible after first unlock and on this device only (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`), so a background caller works while the device is locked and the items never go into backups. Brian chose the keychain over App Group files (2026-12-12): other processes running as the user may be able to read a group container, and its files go into backups. That class is acceptable because the items hold only what the relay sees on the relay route: signed requests and sealed responses. One record per request, named by the request's random `req_id`, with one writer per item:
 
-| Field | Written by | Content |
+| Item | Written by | Content |
 | --- | --- | --- |
-| `request` | extension | The signed request envelope (input included: a digest, a message to be signed, or a ciphertext) |
-| `state` | both | `pending`, `answered`, `cancelled`, `expired` |
-| `response` | app | The signed response envelope; the result inside is sealed to the extension's reply key |
-| `waiting_at` | extension | Refreshed every second while the call waits (liveness) |
-| timestamps | both | Created, answered |
+| `<req_id>.request` | extension | The signed request envelope (input included: a digest, a message to be signed, or a ciphertext) |
+| `<req_id>.response` | app | The signed response envelope; the result inside is sealed to the extension's reply key |
+
+Pending, answered and expired follow from which items exist and from the request's `expires_at`. Liveness isn't in the store (below).
 
 Rules:
-- **Created atomically** (exclusive create). The call that creates it posts the notification; any other call for the same key, algorithm and input **in the same extension process** waits on the existing record. A write that fails for any other reason is an error, never "already exists" **(prototype)**.
-- **After a restart, start over.** The reply key lives only in the memory of the process that made the request, so a restarted extension can't open an answer to the old one. It replaces a record whose `waiting_at` is stale with a new request. This corrects an earlier version of this design, where a restarted process waited on the old record.
-- **Liveness (prototype).** In the prototype, replacing the extension mid-wait left its request behind, and the app later approved it and ran the operation for nobody. So a record whose `waiting_at` is more than a few seconds old is dead: the app doesn't list it, and refuses it if it dies while on screen, before the card is used. A file lock would be simpler, but iOS can kill a suspended process that holds one in a shared container.
+- **Created atomically** (exclusive create). The call that creates it posts the notification; any other call for the same key, algorithm and input **in the same extension process** waits on that call, recognised by `SHA-256(key fingerprint ‖ mechanism ‖ input)` in memory. A write that fails for any other reason is an error, never "already exists" **(prototype)**. The app writes a response with an exclusive create too, so a request gets one answer.
+- **After a restart, start over.** The reply key lives only in the memory of the process that made the request, so a restarted extension can't open an answer to the old one. It makes a new request; the old one goes stale and is never run. Records are named by `req_id` rather than by the operation, because the keychain has no compare-and-swap: two restarted processes replacing one stale record could each delete the other's new one. This corrects an earlier version of this design, where a restarted process waited on the old record.
+- **Liveness (prototype).** In the prototype, replacing the extension mid-wait left its request behind, and the app later approved it and ran the operation for nobody. So while it waits, the extension sets the current Unix time, every second, as the state of a Darwin notification name, and releases the name when it is done. A time more than 5 s old, or more than 5 s ahead, means the extension is gone: the app doesn't list the request, and refuses it if it dies while on screen, checking before the card session and again after `VERIFY`, before the card operation. The notification namespace is global, and `req_id` travels through the relay, so the name is `pkcs11-relay.keychain.alive.` followed by the hex HMAC-SHA256 of the `req_id` under a 32-byte secret. The app creates the secret at setup and keeps it in the shared keychain group, and the extension reads it from there. A file lock would be simpler, but iOS can kill a suspended process that holds one in a shared container. Check on devices: notification state from an iOS app extension, and notifyd's behaviour when the setting process dies; if either fails, the time goes in a keychain item instead.
 - **Answering repeats.** A repeat while `pending` waits. A repeat with a different input is a new operation and needs its own approval: Mail makes one per draft autosave, which the record name can't recognise **(prototype)**. A repeat within a few seconds of an approved signature gets the same signature (the extension keeps it in memory for that time). A repeat after a decrypt or key exchange was delivered asks again: plaintexts aren't kept for repeats. A repeat after a denial gets the denial until the record expires.
-- **Lifetime.** A record lives until the request's `expires_at` plus a short grace, then is deleted by whichever process next looks.
-- **Where the logic lives.** The record format and rules are Rust, in `relay-client` (the extension's side) and `relay-approver` (the app's side), exposed through `relay-ffi`; Swift only passes the container path.
+- **Lifetime.** A record lives until the request's `expires_at` plus a short grace, then is deleted by whichever process next looks. So is a response whose request is gone and whose extension has stopped waiting.
+- **Where the logic lives.** The record format and rules are Rust, in `relay-client` (the extension's side) and `relay-approver` (the app's side), exposed through `relay-ffi`; Swift only makes the keychain and notification calls.
 
 Because the store holds only signed requests and sealed responses, reading it gives nothing beyond what the relay already sees on the relay route.
 
@@ -195,8 +194,9 @@ Anything else is refused by `supports`, so the caller sees the key as unable to 
 | --- | --- | --- |
 | Any app on a device with the extension | Can ask for operations with every exposed key, as an anonymous keychain caller | Each operation needs a person's approval on the PIN and the YubiKey; the screen says the calling app is unknown; rate limits; the extension can be turned off |
 | The approver app (malware in its process) | Already holds the device key; now also sees local requests directly | Unchanged: short attestation windows, the signature check against the hardware key, touch `always` |
-| The App Group container (read) | Signed requests and sealed responses | Results are sealed to a reply key that never leaves the extension's memory |
-| The App Group container (write) | Could plant a request or a response | A planted request must carry the extension's client signature; a planted response must verify against an attested device key and this request |
+| The shared store (read) | Signed requests and sealed responses | Results are sealed to a reply key that never leaves the extension's memory |
+| The shared store (write) | Could plant a request or a response | A planted request must carry the extension's client signature; a planted response must verify against an attested device key and this request |
+| A process that learns a liveness name | Can keep its state fresh, so an approved operation runs for an extension that has gone | Names are keyed with a secret in the shared keychain group; the result is sealed to the gone extension's reply key |
 | The relay | Can drop or delay local audit posts | Audit was already relay-side; the app keeps its own local history |
 
 Apple's `SecItem.h` says every app may use the token access group if its query names it, so the first row holds as written. On the iPhone one prompt to allow access to an item appeared when the test caller first asked for a key, and didn't return; what it was isn't established, so nothing relies on it. On the Mac none was reported.
@@ -219,7 +219,7 @@ Approval fatigue gets worse: Mail alone asks on a timer while a signed message i
 - `relay-core`: manifest certificate checks (parses, leaf key matches, limits, wrong role) and `accepts_digest` (only on `sign` keys; digest mechanisms refused without it), golden vectors.
 - `relayctl`: `add-certificate` refuses a broken chain (wrong issuer, bad signature, an issuer without CA basic constraints or past its path length, expired, a name outside an issuer's name constraints, a constraint type it can't check, key mismatch, wrong key usage) and warns about expiry before `valid_until`.
 - `relay-approver`: a digest mechanism on a `sign` key without `accepts_digest` is denied with `policy`; with it, the approval view carries the digest and its algorithm.
-- `relay-client`: the shared store's record rules (atomic create, repeats while pending, after approval, after a decrypt, after a denial; a failed write reported as an error; a stale record replaced after a restart; expiry and cleanup), with two processes racing.
+- `relay-client`: the shared store's record rules (atomic create, repeats while pending, after approval, after a decrypt, after a denial; a failed write reported as an error; a restarted extension's old request never run; expiry and cleanup), with two processes making separate requests.
 - `relay-approver`: a record whose waiter is gone isn't listed, and is refused before the card is used if it goes stale on screen.
 - `relay-approver`: a local request is checked exactly like a relayed one; every rejection reason; the response is accepted by `verify_response`.
 - `relay-server`: `/v1/audit/local` accepts a valid pair, refuses a mismatched, unsigned, replayed or foreign-device pair, and keeps only hashes for decrypts.

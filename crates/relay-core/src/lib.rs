@@ -25,6 +25,7 @@ pub mod seal;
 pub mod setup_link;
 pub mod signer;
 pub mod signing;
+pub mod store;
 pub mod symmetric;
 pub mod tls;
 

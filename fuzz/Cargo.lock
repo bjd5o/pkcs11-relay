@@ -1877,6 +1877,7 @@ dependencies = [
  "ed25519-dalek 3.0.0",
  "getrandom 0.4.4",
  "hex",
+ "hmac 0.13.0",
  "hpke",
  "ml-dsa",
  "p256 0.14.0",

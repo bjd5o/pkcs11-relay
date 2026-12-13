@@ -10,6 +10,27 @@ use relay_core::{verify_response, Error, Manifest, ManifestKey, Mechanism, Op, O
 use zeroize::Zeroizing;
 
 use crate::relay::RelayClient;
+use crate::Log;
+
+/// What building a request and opening its response need: the client key, the time and the
+/// log. [`RelayClient`] is one; the keychain extension's local route is another.
+pub trait Context {
+    fn key(&self) -> &dyn relay_core::signing::DeviceSigner;
+    fn now(&self) -> u64;
+    fn log(&self) -> &dyn Log;
+}
+
+impl Context for RelayClient {
+    fn key(&self) -> &dyn relay_core::signing::DeviceSigner {
+        RelayClient::key(self)
+    }
+    fn now(&self) -> u64 {
+        RelayClient::now(self)
+    }
+    fn log(&self) -> &dyn Log {
+        RelayClient::log(self)
+    }
+}
 
 /// Why an operation produced no result. [`RunError::ckr`] gives its PKCS#11 return code
 /// (Failure handling table).
@@ -23,6 +44,20 @@ pub enum RunError {
     Canceled,
     /// A signed denial or a signed error from the approver.
     Refused(Outcome),
+}
+
+impl Clone for RunError {
+    fn clone(&self) -> Self {
+        match self {
+            RunError::Rejected(e) => RunError::Rejected(e.clone()),
+            RunError::Device => RunError::Device,
+            RunError::Canceled => RunError::Canceled,
+            RunError::Refused(Outcome::Denied(r)) => RunError::Refused(Outcome::Denied(*r)),
+            RunError::Refused(Outcome::Error(r)) => RunError::Refused(Outcome::Error(*r)),
+            // Never built: an approval is a result, not a refusal.
+            RunError::Refused(Outcome::Approved(_)) => RunError::Device,
+        }
+    }
 }
 
 impl RunError {
@@ -48,7 +83,7 @@ pub struct Pending {
 /// Build and sign a request that expires `timeout_secs` from now.
 #[allow(clippy::too_many_arguments)]
 pub fn build(
-    relay: &RelayClient,
+    relay: &dyn Context,
     client_id: &str,
     key: &ManifestKey,
     op: Op,
@@ -160,7 +195,7 @@ pub fn wait(relay: &RelayClient, p: &Pending) -> Result<Vec<u8>, RunError> {
 /// Verify a response with `verify_response` against `manifest` and open the result with the
 /// reply key, which this consumes.
 pub fn open(
-    relay: &RelayClient,
+    relay: &dyn Context,
     p: Pending,
     response: &[u8],
     manifest: &Manifest,

@@ -152,6 +152,13 @@ Found during the gates; out of scope for the MVP.
     - 18 golden vectors in `tests/vectors/mechanism`.
 
     On Brian's Mac: `cargo test --workspace` and clippy pass; the Docker gate passes (milestone 2 and 3 gates); `tests/macos-gate.sh` 23 of 23; `tests/sim-e2e.sh` and `tests/sim-provider.sh` pass. The Swift digest section compiles in the simulator build, but no UI test reaches a digest request yet
+  - [x] Step 5, shared store and the extension's flow in Rust (2026-12-12). The store is the shared keychain access group, not App Group files (Brian, 2026-12-12), behind `relay_core::store::Backend`, which Swift implements in step 7.
+    - `relay_core::store`: item names, the liveness rule, the operation key, size caps, cleanup and an in-memory backend. Liveness isn't a keychain item. It is Darwin notification state under HMAC-derived names (`Liveness`, `Waiters`, `liveness_name`), which Swift implements in step 7 (Brian, 2026-12-12).
+    - `relay_client::local::LocalClient`: the extension's request, liveness mark, polling and repeats. `relay_client::keychain`: keychain algorithms mapped to requests, `supports`, and DER output.
+    - `relay_approver::local`, with `Engine::approve_while`: listing, liveness checked before the card session and again after `VERIFY`, and answers written once (decisions, 2026-12-12).
+    - Tests: 11 end-to-end tests in `relay-approver/tests/local_route.rs`; unit tests for names, marks, keys, the algorithm map and DER; a `store_items` fuzz target, run 60 s with no finding.
+
+    On Brian's Mac: `cargo test --workspace` and clippy pass; the Docker gate passes (milestone 2 and 3 gates); `tests/macos-gate.sh` 23 of 23; `tests/sim-e2e.sh` and `tests/sim-provider.sh` pass. Not yet exercised: a real keychain backend, real notification state, the relay-ffi bindings and the Swift side (step 7)
 
 ## Client grants (design `docs/client-grants.md`, approved 2026-11-18)
 

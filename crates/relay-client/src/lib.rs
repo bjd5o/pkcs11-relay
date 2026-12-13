@@ -14,6 +14,8 @@
 #![forbid(unsafe_code)]
 
 pub mod discovery;
+pub mod keychain;
+pub mod local;
 pub mod operation;
 pub mod relay;
 
