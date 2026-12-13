@@ -1178,6 +1178,11 @@ impl Engine {
     }
 
     /// What to persist about grants: `(grant bytes, accepted)` and revocation bytes.
+    /// Whether this device holds a revocation of the client key `fp` and no newer grant.
+    pub fn client_revoked(&self, fp: &Fingerprint) -> bool {
+        self.grants.lock().expect("lock").revoked(fp)
+    }
+
     pub fn grant_state(&self) -> grants::Exported {
         self.grants.lock().expect("lock").export()
     }

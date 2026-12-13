@@ -3260,7 +3260,9 @@ version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "hex",
+ "p256 0.14.0",
  "relay-approver",
+ "relay-client",
  "relay-core",
  "relay-server",
  "relay-softcard",

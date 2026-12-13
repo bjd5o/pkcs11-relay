@@ -108,6 +108,15 @@ impl GrantStore {
             .map(|g| self.entry(g))
     }
 
+    /// Whether a revocation this device holds cancels every grant it holds for `fp`.
+    pub fn revoked(&self, fp: &Fingerprint) -> bool {
+        !self.grants.contains_key(fp)
+            && self
+                .revocations
+                .iter()
+                .any(|r| r.client_fingerprint() == fp)
+    }
+
     pub fn by_key(&self, fp: &Fingerprint) -> Option<Entry> {
         self.grants.get(fp).map(|g| self.entry(g))
     }
