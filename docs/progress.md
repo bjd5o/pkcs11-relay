@@ -189,6 +189,16 @@ Found during the gates; out of scope for the MVP.
     - the app's unit tests run on the Mac: `TEST_HOST` set for macOS, a `RelayApproverUnitTests` scheme without the iOS-only UI tests, and `tests/apple-unit.sh` (simulator and unsigned Mac) in CI's `apple-e2e` job.
 
     The same gates pass.
+  - [ ] Step 8, the device gate: prepared (2026-12-13), not run.
+    - `docs/keychain-gate.md`: the runbook, with setup, the six checks, and what to record.
+    - `KeychainCaller` (iOS, iPadOS, macOS; not shipped): a stand-in app that finds the token's keys through the keychain, runs ECDSA (message or digest), RSA PKCS#1 v1.5, RSA-OAEP decrypt or ECDH, now or after a delay, and checks each result itself.
+    - Found while preparing: another device approving the Mac's keychain pairing had no code to compare. `pair_keychain` now returns it, and the app's Keychain section shows it until the pairing is approved; the Rust test checks it matches the phone's.
+    - The gate relay in git-ignored `gate-m5/ctk/`: a copy of the PQ gate relay, with an empty database, the manifest re-signed as version 6 with the throwaway signer, and a new certificate for the Mac's current address. It ran over localhost; reaching it over the LAN waits on macOS's firewall prompt for `relay-server`.
+    - The `ssh` harness (a user-run `sshd` on loopback) was tested with an ordinary key.
+    - The simulator test now names this app's token in its lookup. A stale build with another bundle prefix had published the same labels, and the test signed with its key. The test also leaves the system's token access prompt to XCUITest's interruption handler.
+    - Signed with Brian's team, the Mac unit tests pass 6 of 7: the keychain-group tests run, and the token extension is registered on the Mac.
+
+    On Brian's Mac: clippy and `cargo test --workspace` pass; `tests/sim-e2e.sh` passes twice in a row; `tests/apple-unit.sh` passes. The Docker and macOS gates aren't affected by these changes and passed earlier today.
 
 ## Client grants (design `docs/client-grants.md`, approved 2026-11-18)
 

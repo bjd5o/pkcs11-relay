@@ -615,3 +615,8 @@ Decision: when no grant is held for the request's client id, the engine checks w
 
 Context: an open item from step 6 asked whether `POST /v1/audit/local` should accept a pair only for the posting device's own keychain client. Brian asked how a device could come to post another client's request at all.
 Decision: no such check. A device answers locally only what its own extension writes to its own shared store. Any other client's request reaches a device only through the relay, which logs it when it is queued (`logged_requests`), so posting it as local gets 409 `DuplicateRequestId`. The remaining case is a client handing a signed request to a device out of band, which needs a compromised app or client. The relay already verifies both signatures, the grant and the key, so such a pair is a correctly logged operation. The check would also need the relay to tie a client to a device, which nothing in the protocol does. Closed.
+
+## 2026-12-13: The extension's pairing code is shown in its own app
+
+Context: found while preparing the device gate. When an approver on another device approves a device's keychain pairing, it shows the pairing code, as for any client. But nothing showed the code on the device whose keychain asked (the plan's gate 2: the Mac's keychain, approved on the phone).
+Decision: `pair_keychain` returns the code (`relay_core::pairing::pairing_code` of the extension's key, which is what the relay and every approver compute). The app keeps it with the keychain settings and shows it in the Keychain section until the pairing is approved. An approver on the same device still shows no code; the key match settles it there (decisions, "Pairing the extension").

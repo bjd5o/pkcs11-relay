@@ -1,0 +1,183 @@
+# Keychain extension gate: runbook (plan step 8)
+
+The device gate from `docs/keychain-extension-plan.md` ("Gate"), on Brian's iPhone, iPad and Mac, against a fresh relay. Every card operation happens in the approver app, with Brian's PIN and tap. No command here touches a YubiKey, and none needs a PIN. **[BRIAN]** marks what only Brian can do: Xcode signing, PIN entry, NFC or USB taps, and macOS or iOS permission prompts.
+
+Result for each check: pass, fail, or a note when the plan asks only to record what happens. Results go in `docs/progress.md` under step 8.
+
+## Setup
+
+Paths are relative to the main checkout; `gate-m5/` is git-ignored.
+
+- **Relay:** `gate-m5/ctk/`, prepared 2026-12-13. It copies the PQ gate relay (`gate-m5/pq/`) with these changes:
+  - the same throwaway P-384 manifest signer and relay CA;
+  - a new relay certificate for 10.0.0.172 (the Mac's address now), 192.168.4.72, 127.0.0.1 and localhost, valid 30 days;
+  - an empty database;
+  - the manifest re-signed as version 6: attest keys for both cards; `hw-auth` (auth, P-256), `hw-sign` (sign, P-256) and `hw-unseal` (encrypt, RSA-2048) on both. No certificates, no `accepts_digest`.
+- **Cards:** the 5C NFC (serial 24955303) for the iPhone over NFC and the iPad over USB-C. The 5C nano (35200622) isn't needed.
+- **Device ids:** `iphone-ctk`, `ipad-ctk`, `mac-ctk`. Their keychain clients are `<device id>-keychain`.
+
+### S1. Builds [BRIAN]
+
+From a checkout of `claude/ctk-extension`, with `apps/apple/Config/Local.xcconfig` holding the team and the `sh.bjd` prefix:
+
+```sh
+flox activate -- apps/apple/build-xcframework.sh        # all slices
+(cd apps/apple && flox activate -- xcodegen -q)
+```
+
+In Xcode, run **RelayApprover** (Debug; it embeds `RelayKeychain`) on the iPhone, the iPad and the Mac. Run **KeychainCaller** on the iPhone and the iPad. Automatic signing registers the new extension and caller bundle ids and the shared keychain group.
+
+### S2. Relay [BRIAN for the firewall prompt]
+
+```sh
+cargo build -p relay-server -p relayctl
+target/debug/relay-server --config gate-m5/ctk/relay.toml 2>&1 | tee gate-m5/ctk/relay.log
+```
+
+macOS asks whether `relay-server` may accept incoming connections: **Allow**, or the phone and iPad can't reach it (seen 2026-12-13; until then only localhost works).
+
+### S3. Setup links (no card)
+
+One per device, each valid for 15 minutes:
+
+```sh
+for d in iphone-ctk ipad-ctk; do
+  target/debug/relayctl app-link --relay-url https://10.0.0.172:8443 \
+    --relay-ca gate-m5/ctk/relay-ca.pem --pgp-secret gate-m5/ctk/secrets/signer-secret.asc \
+    --device-id $d --valid-for 15m --svg gate-m5/ctk/$d-link.svg
+done
+target/debug/relayctl app-link --relay-url https://localhost:8443 \
+  --relay-ca gate-m5/ctk/relay-ca.pem --pgp-secret gate-m5/ctk/secrets/signer-secret.asc \
+  --device-id mac-ctk --valid-for 15m
+```
+
+### S4. Enrol [BRIAN]
+
+- **iPhone:** scan its link, confirm, then Status → read the YubiKey (NFC) → PIN → enrol. Attestation shows valid.
+- **iPad:** the same, over USB-C.
+- **Mac:** set it up from its link but **don't enrol**. It has no card, so its keychain takes the relay route.
+
+### S5. Keychain on, and pairing [BRIAN]
+
+- **iPhone:**
+  1. Status → Keychain → purpose "keychain gate, iPhone" → **Turn on**. iOS asks for local network access on the first relay call: Allow.
+  2. Requests shows a pairing marked "This device's keychain", with no code. Choose `hw-auth`, `hw-sign` and `hw-unseal`, then approve (PIN, NFC).
+  3. Status shows "Keys in the keychain: 3".
+- **iPad:** the same, with `hw-unseal` only.
+- **Mac:**
+  1. Turn the keychain on. The section shows a **pairing code**.
+  2. On the iPhone, Requests shows the pairing `mac-ctk-keychain` with a code. It must match the Mac's.
+  3. Choose `hw-auth` and approve (PIN, NFC).
+  4. The Mac's section shows 1 key.
+
+Record: any prompt, and whether each count is right.
+
+## Gate checks
+
+### 1. iPhone, NFC, local route: a sign [BRIAN]
+
+1. In KeychainCaller, tap **Find token keys**. It should list 3.
+2. Choose `hw-auth`, "ECDSA, message, SHA-256", then **Run now**.
+3. The first time, iOS asks "Token Access Request … Relay Keychain": OK.
+4. A notification arrives. Open it, and approve in Relay Approver (Face ID, PIN, NFC). The screen says the calling app is unknown.
+5. Back in KeychainCaller, the result should read "verifies: true".
+
+Then check the relay logged it in full:
+
+```sh
+target/debug/relay-server --config gate-m5/ctk/relay.toml admin audit export | grep local_response | tail -1
+```
+
+Pass: one `local_response` row for `iphone-ctk-keychain` with the request and the response.
+
+Record:
+- how long the call took;
+- whether iOS Mail offers anything. It won't: these keys have no certificate.
+
+### 2. Mac, relay route: an `ssh` login, then a denial [BRIAN approves on the iPhone]
+
+A throwaway `sshd`, run as Brian on loopback port 2222. It was tested with an ordinary key on 2026-12-13.
+
+```sh
+D=$PWD/gate-m5/ctk/ssh; mkdir -p "$D" && cd "$D"
+ssh-keygen -w /usr/lib/ssh-keychain.dylib -K          # empty PIN; writes id_ecdsa_sk_rk* files
+ls id_ecdsa_sk_rk*.pub                                # hw-auth, as sk-ecdsa-sha2-nistp256@openssh.com
+ssh-keygen -q -t ed25519 -N '' -f host_key
+cat id_ecdsa_sk_rk*.pub > authorized_keys
+cat > sshd_config <<EOF
+Port 2222
+ListenAddress 127.0.0.1
+HostKey $D/host_key
+AuthorizedKeysFile $D/authorized_keys
+PidFile $D/sshd.pid
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+StrictModes no
+EOF
+/usr/sbin/sshd -D -e -f "$D/sshd_config" &
+K=$(ls id_ecdsa_sk_rk* | grep -v '\.pub$' | head -1)
+ssh -p 2222 -o SecurityKeyProvider=/usr/lib/ssh-keychain.dylib -o IdentitiesOnly=yes \
+  -o IdentityAgent=none -i "$K" -o UserKnownHostsFile="$D/known_hosts" \
+  -o StrictHostKeyChecking=accept-new 127.0.0.1 echo logged-in
+```
+
+1. The phone gets the request through the relay. Approve it (PIN, NFC), and `ssh` prints `logged-in`.
+2. Run the same `ssh` again and **deny** it on the phone. `ssh` must fail with "Permission denied", not log in.
+3. Stop the server with `kill $(cat sshd.pid)`.
+
+If `sshd` refuses the first login over user presence (an sk key's "touch" flag), add `no-touch-required ` at the start of the line in `authorized_keys`, retry, and record it.
+
+Record:
+- the key's line in `authorized_keys` (the public key only);
+- what `ssh` printed on denial;
+- how long each call took.
+
+### 3. iPad, USB-C, local route: a decrypt [BRIAN]
+
+1. In KeychainCaller, **Find token keys**, choose `hw-unseal`, "RSA-OAEP SHA-256 decrypt", then **Run now**.
+2. iOS asks for token access: OK.
+3. Approve on the iPad (PIN, USB-C).
+4. The result should read "plaintext matches: true".
+
+Then check the log:
+
+```sh
+target/debug/relay-server --config gate-m5/ctk/relay.toml admin audit export | grep local_response | tail -1
+```
+
+Pass: the row holds `request_sha256` and `response_sha256` and no request or response bytes.
+
+### 4. Liveness: the caller dies mid-wait [BRIAN]
+
+1. On the iPhone, KeychainCaller with `hw-auth`, ECDSA message, **Run now**.
+2. Leave the notification alone. Kill KeychainCaller in the app switcher.
+3. Wait 10 s, then open the request in Relay Approver and try to approve.
+
+Pass: the approval is refused before any NFC prompt ("the app that asked has stopped waiting; nothing was done"), and no card operation happens.
+
+Record whether the extension kept waiting after the caller died (the request still listed) or stopped (gone within 5 s).
+
+### 5. Locked phone; relay unreachable; off the local network [BRIAN]
+
+- **a. Locked:**
+  1. On the iPhone, KeychainCaller → **Run after the delay** (20 s), and lock the phone at once.
+  2. The notification should show on the lock screen. Unlock, approve, and the caller's result should read "verifies: true".
+- **b. Relay unreachable during a local operation:**
+  1. Stop `relay-server` (Ctrl-C).
+  2. On the iPhone, run a local sign and approve it. It should verify, since the local route doesn't need the relay.
+  3. Start the relay again with the same command. Within a minute the app's next poll posts the queued entry, and the relay logs "local operation logged".
+- **c. Off the local network (relay route):** with a relay on the LAN, a phone off the LAN can't reach it at all. This sub-check needs a relay reachable from outside, which this setup doesn't have. **Ask Brian** whether to skip it or set one up.
+
+### 6. Revocation [BRIAN]
+
+1. On the iPhone, Clients → `mac-ctk-keychain` → Revoke (PIN, NFC).
+2. On the Mac, run the `ssh` command from check 2. It must fail. The relay logs 403 `ClientRevoked`.
+3. Within a minute the Mac app's Keychain section should show 0 keys. The Mac isn't enrolled, so record whether it picks up the revocation from the relay, and how long that takes.
+4. Revoke `iphone-ctk-keychain` the same way. A KeychainCaller call on the iPhone is refused (`client_revoked` in the app's refused list), and **Find token keys** then finds 0.
+
+## After the gate
+
+- Copy the relay log and the audit export to `gate-m5/ctk/`.
+- Turn the keychain off on each device.
+- Results go into `docs/progress.md`, and anything surprising into `docs/decisions.md`.
