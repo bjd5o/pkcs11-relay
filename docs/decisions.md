@@ -538,3 +538,13 @@ Decision:
 - **Cleanup:** a response with no request is kept while `Waiters::alive` says its extension is still waiting, and is removed otherwise. Requests still go only at `expires_at` plus 30 s, or when unreadable.
 - **Residual risk:** a process that learns a name, from the secret or a leak, can keep its state fresh and fake liveness. The impact matches a planted keychain mark: after the user approves, the card runs for a requester that's gone, and the result is sealed to that requester's reply key. Nothing reaches the faker.
 - **Check early in step 7, on devices:** whether `notify_set_state` and `notify_get_state` work from an iOS app extension, and what notifyd does with a name's state when the process that set it dies. If either fails, a keychain-backed `Liveness` (the earlier `.waiting` item) goes behind the same trait. If the sandbox needs notification names under the app group's prefix, `LIVENESS_PREFIX` becomes a parameter.
+
+## 2026-12-13: The Mac app learns of new local requests from a Darwin notification (keychain extension, step 7)
+
+Context: on macOS the approver app, not the extension, posts the notification for a local request (design, "Notifications on the Mac"), so the app has to learn that a request was created. The keychain has no change notification, so as planned the app would poll the store by listing items. Brian chose a Darwin notification as the wake-up signal (2026-12-13).
+Decision:
+- Right after creating `<req_id>.request`, the extension posts the fixed Darwin notification `pkcs11-relay.keychain.new` (`notify_post`). It carries no data. Posting it on iOS and iPadOS too costs nothing and keeps one code path.
+- The app registers for it (`notify_register_dispatch`) while it runs. Each post makes the app call `relay_approver::local::pending` and notify for the requests it hasn't shown yet. It is only a hint to look: what the app shows still comes from the store and `check_request`.
+- The app also lists the store when it starts, and on a slow timer (every 10 s) while it runs, so a missed or coalesced post only delays a request. It never loses one.
+- Anyone can post or observe the name. A spoofed post costs one empty listing, and its rate needs no limit beyond the listing's own cost. An observer learns when local requests happen, but not what they ask for, the same as the liveness names already show.
+- Check in step 7 that a sandboxed extension can post and a sandboxed app can receive a name without the app group prefix. If not, the name goes under the group's prefix, as with `LIVENESS_PREFIX`.
