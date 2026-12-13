@@ -74,6 +74,24 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
         "EXCLUDED_ARCHS[sdk=macosx*]": x86_64
+  # A stand-in third-party app for the keychain extension's device gate: it calls the token's
+  # keys through the keychain and checks each result. Not shipped.
+  KeychainCaller:
+    type: application
+    supportedDestinations: [iOS, macOS]
+    sources: [KeychainCaller]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).keychain-caller
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Keychain Caller
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": KeychainCaller/iOS.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]": KeychainCaller/iOS.entitlements
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": KeychainCaller/macOS.entitlements
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
   RelayApproverTests:
     type: bundle.unit-test
     supportedDestinations: [iOS, macOS]
@@ -151,6 +169,10 @@ schemes:
         RelayApproverTests: [test]
     test:
       targets: [RelayApproverTests]
+  KeychainCaller:
+    build:
+      targets:
+        KeychainCaller: all
   SampleSigner:
     build:
       targets:
