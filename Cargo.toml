@@ -44,7 +44,7 @@ sha2 = "=0.11.3"
 # ml-kem 0.2 on a kem 0.3 pre-release, which can't coexist with hpke's ml-kem 0.3 (kem 0.3.0).
 pgp = "=0.22.0"
 # Approved 2026-12-06 (docs/pqc-plan.md): the ML-DSA-87 half of dual keys and signatures.
-ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "pkcs8", "zeroize", "rand_core"] }
+ml-dsa = { version = "=0.1.3", default-features = false, features = ["alloc", "pkcs8", "zeroize", "rand_core"] }
 
 # Approved 2026-11-15 for milestone 1.
 rsa = { version = "=0.10.0", features = ["hazmat", "pkcs1v15"] }
