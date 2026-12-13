@@ -903,14 +903,15 @@ fn rejection_reasons_for_grants() {
         relay_approver::ClientState::CannotVerify
     );
     f.engine.set_manifest(f.manifest.clone());
-    // Revoked with a signed revocation: denied, and the old grant is refused if replayed.
+    // Revoked with a signed revocation: denied as revoked (its grant is gone, the revocation
+    // says why), and the old grant is refused if replayed.
     let post = f
         .engine
         .revoke_client("pi5", &mut f.card, PIN, NOW + 4)
         .unwrap();
     assert_eq!(post.path, "/v1/clients/pi5/revocation");
     let (req, _) = f.request("sign", NOW + 5);
-    assert_eq!(rejected(&f, &req, NOW + 5).0, Reason::ClientNotGranted);
+    assert_eq!(rejected(&f, &req, NOW + 5).0, Reason::ClientRevoked);
     let b64 = base64::engine::general_purpose::STANDARD;
     let problems = f.engine.ingest(
         &serde_json::json!({"grants": [b64.encode(&grant)]}),
@@ -927,7 +928,7 @@ fn rejection_reasons_for_grants() {
     let d = f.engine.sign_rejection(&r, NOW + 7).unwrap();
     assert!(matches!(
         f.outcome(&d, &req, NOW + 7, reply),
-        Outcome::Denied(Some(Reason::ClientNotGranted))
+        Outcome::Denied(Some(Reason::ClientRevoked))
     ));
 }
 

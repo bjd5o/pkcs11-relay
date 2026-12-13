@@ -698,8 +698,7 @@ fn the_keychain_extension_end_to_end() {
     let rejected = wait_for("the revoked client's request", || {
         phone.poll_keychain().unwrap().rejections.into_iter().next()
     });
-    // The engine keeps `client_revoked` for a manifest revocation; a revoked grant is gone.
-    assert_eq!(rejected.reason, "client_not_granted");
+    assert_eq!(rejected.reason, "client_revoked");
     assert!(matches!(call.join().unwrap(), Err(KeychainError::Canceled)));
 
     // Turning it off removes what was published; the extension can't start.

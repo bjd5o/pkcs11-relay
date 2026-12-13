@@ -685,12 +685,27 @@ impl Engine {
         };
         let manifest = self.manifest();
         let client_id = req.fields.client_id.clone();
-        // The client: its newest grant, verified again now.
-        let Some(e) = self.grants.lock().expect("lock").by_client_id(&client_id) else {
-            return deny(
-                Reason::ClientNotGranted,
-                format!("no grant for client {client_id}"),
-            );
+        // The client: its newest grant, verified again now. A revoked client's grant is gone;
+        // its revocation says it was revoked (wire-format §6.2, `client_revoked`).
+        let found = {
+            let g = self.grants.lock().expect("lock");
+            g.by_client_id(&client_id)
+                .ok_or_else(|| g.revoked_signer(bytes))
+        };
+        let e = match found {
+            Ok(e) => e,
+            Err(true) => {
+                return deny(
+                    Reason::ClientRevoked,
+                    format!("client {client_id} is revoked"),
+                )
+            }
+            Err(false) => {
+                return deny(
+                    Reason::ClientNotGranted,
+                    format!("no grant for client {client_id}"),
+                )
+            }
         };
         let v = match relay_core::verify_client_grant(
             e.grant.bytes(),
