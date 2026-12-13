@@ -9,9 +9,8 @@
 //   (wire-format §8.5). One LAContext covers a screen session of at most an hour.
 //
 // Each key is a pair that signs the same bytes (wire-format §1.4):
-// - classical: P-384, a Security.framework SecKey in the Enclave (CryptoKit has no
-//   SecureEnclave.P384). Apple documents only P-256 there; prototypes P13 and P14 showed P-384
-//   works. Its blob is the key's undocumented "toid" attribute. If the Enclave refuses P-384,
+// - classical: P-384, a Security.framework SecKey in the Enclave (Shared/EnclaveP384.swift).
+//   If the Enclave refuses P-384,
 //   P-256 through CryptoKit (decisions, 2026-12-07, "Two dual shapes").
 // - ML-DSA-87 through CryptoKit.
 // `sign` returns the raw classical r || s (96 bytes over SHA-384, or 64 over SHA-256) followed by
@@ -151,7 +150,7 @@ final class EnclaveKey: DeviceKey, @unchecked Sendable {
         let mldsa87 = try SecureEnclave.MLDSA87.PrivateKey(accessControl: ac).dataRepresentation
         let classical: Classical
         let blob: Data
-        if let p384 = try? p384Create(ac) {
+        if let p384 = try? EnclaveP384.create(ac) {
             (classical, blob) = (.p384, p384)
         } else {
             (classical, blob) = (.p256, try SecureEnclave.P256.Signing.PrivateKey(
@@ -162,55 +161,13 @@ final class EnclaveKey: DeviceKey, @unchecked Sendable {
         #endif
     }
 
-    /// A new Enclave P-384 key's "toid" blob, or an error if the Enclave refuses P-384.
-    private static func p384Create(_ ac: SecAccessControl) throws -> Data {
-        let attrs: [String: Any] = [
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeySizeInBits as String: 384,
-            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
-            kSecPrivateKeyAttrs as String: [
-                kSecAttrIsPermanent as String: false,
-                kSecAttrAccessControl as String: ac,
-            ] as [String: Any],
-        ]
-        var e: Unmanaged<CFError>?
-        guard let key = SecKeyCreateRandomKey(attrs as CFDictionary, &e) else {
-            throw cfError(e)
-        }
-        guard let blob = (SecKeyCopyAttributes(key) as? [String: Any])?["toid"] as? Data else {
-            throw EnclaveKeyError.enclave("the P-384 key has no wrapped blob")
-        }
-        return blob
-    }
-
     // MARK: using
-
-    /// The Enclave P-384 key behind a blob this Enclave made.
-    private static func p384Key(_ blob: Data, _ ctx: LAContext?) throws -> SecKey {
-        var attrs: [String: Any] = [
-            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
-            "toid": blob,
-            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-        ]
-        if let ctx { attrs[kSecUseAuthenticationContext as String] = ctx }
-        var e: Unmanaged<CFError>?
-        guard let key = SecKeyCreateWithData(Data() as CFData, attrs as CFDictionary, &e) else {
-            throw cfError(e)
-        }
-        return key
-    }
 
     /// The classical half's raw r || s.
     private static func classicalSign(_ s: Stored, _ message: Data, _ ctx: LAContext?) throws -> Data {
         switch s.classical {
         case .p384:
-            let key = try p384Key(s.classicalBlob, ctx)
-            var e: Unmanaged<CFError>?
-            guard let der = SecKeyCreateSignature(
-                key, .ecdsaSignatureMessageX962SHA384, message as CFData, &e) as Data?
-            else { throw cfError(e) }
-            return try P384.Signing.ECDSASignature(derRepresentation: der).rawRepresentation
+            return try EnclaveP384.sign(s.classicalBlob, message, ctx)
         case .p256:
             let key = try SecureEnclave.P256.Signing.PrivateKey(
                 dataRepresentation: s.classicalBlob, authenticationContext: ctx)
@@ -239,14 +196,7 @@ final class EnclaveKey: DeviceKey, @unchecked Sendable {
         let point: Data
         switch s.classical {
         case .p384:
-            guard let pub = SecKeyCopyPublicKey(try p384Key(s.classicalBlob, ctx)) else {
-                throw EnclaveKeyError.enclave("the P-384 key has no public key")
-            }
-            var e: Unmanaged<CFError>?
-            guard let x963 = SecKeyCopyExternalRepresentation(pub, &e) as Data? else {
-                throw cfError(e)
-            }
-            point = x963
+            point = try EnclaveP384.publicPoint(s.classicalBlob, ctx)
         case .p256:
             point = try SecureEnclave.P256.Signing.PrivateKey(
                 dataRepresentation: s.classicalBlob, authenticationContext: ctx
@@ -275,10 +225,6 @@ final class EnclaveKey: DeviceKey, @unchecked Sendable {
     }
     #endif
 
-    private static func cfError(_ e: Unmanaged<CFError>?) -> EnclaveKeyError {
-        guard let e = e?.takeRetainedValue() else { return .enclave("unknown error") }
-        return .enclave(CFErrorCopyDescription(e) as String)
-    }
 }
 
 /// Ask for Face ID / Touch ID once; the returned context authorizes the device key's

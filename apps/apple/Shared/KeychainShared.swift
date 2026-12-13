@@ -154,6 +154,7 @@ final class DarwinLiveness: LivenessState, @unchecked Sendable {
 enum ClientKeyError: Error, LocalizedError {
     case noEnclave
     case missing
+    case outdated
     case accessControl
     case keychain(OSStatus)
 
@@ -161,20 +162,24 @@ enum ClientKeyError: Error, LocalizedError {
         switch self {
         case .noEnclave: return "This device has no Secure Enclave: the keychain can't be turned on"
         case .missing: return "The keychain's client key is missing: turn the keychain off and on"
+        case .outdated:
+            return "The keychain's client key predates P-384 keys: turn the keychain off and on"
         case .accessControl: return "Could not create the key's access control"
         case .keychain(let s): return "Keychain error \(s)"
         }
     }
 }
 
-/// The extension's client identity: Secure Enclave P-256 and ML-DSA-87 keys, usable after
+/// The extension's client identity: Secure Enclave P-384 and ML-DSA-87 keys, usable after
 /// the first unlock without a biometric (approval is the gate). The app makes them; their
 /// wrapped blobs sit in the shared group so the extension signs with them too. No software
-/// fallback on devices: without an Enclave the feature is off.
+/// fallback on devices, and no P-256 fallback: without an Enclave that makes P-384 keys the
+/// feature is off.
 final class ExtensionClientKey: DeviceKey, @unchecked Sendable {
+    /// v 2: P-384. A v 1 item (P-256, before 2026-12-13) is refused as outdated.
     private struct Stored: Codable {
         var v: Int
-        var p256: Data
+        var p384: Data
         var mldsa87: Data
     }
 
@@ -189,9 +194,10 @@ final class ExtensionClientKey: DeviceKey, @unchecked Sendable {
 
     /// Load the key the app made.
     init() throws {
-        guard let data = try Self.items.read(name: Self.account),
-              let s = try? JSONDecoder().decode(Stored.self, from: data), s.v == 1
-        else { throw ClientKeyError.missing }
+        guard let data = try Self.items.read(name: Self.account) else { throw ClientKeyError.missing }
+        guard let s = try? JSONDecoder().decode(Stored.self, from: data), s.v == 2 else {
+            throw ClientKeyError.outdated
+        }
         stored = s
         (point, mldsaRaw) = try Self.publicKeys(s)
     }
@@ -201,7 +207,7 @@ final class ExtensionClientKey: DeviceKey, @unchecked Sendable {
         #if targetEnvironment(simulator)
         // The simulator has no Secure Enclave: software keys, for development only.
         let s = Stored(
-            v: 1, p256: P256.Signing.PrivateKey().rawRepresentation,
+            v: 2, p384: P384.Signing.PrivateKey().rawRepresentation,
             mldsa87: try MLDSA87.PrivateKey().integrityCheckedRepresentation)
         #else
         guard SecureEnclave.isAvailable else { throw ClientKeyError.noEnclave }
@@ -209,8 +215,8 @@ final class ExtensionClientKey: DeviceKey, @unchecked Sendable {
             nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, [.privateKeyUsage], nil)
         else { throw ClientKeyError.accessControl }
         let s = Stored(
-            v: 1,
-            p256: try SecureEnclave.P256.Signing.PrivateKey(accessControl: ac).dataRepresentation,
+            v: 2,
+            p384: try EnclaveP384.create(ac),
             mldsa87: try SecureEnclave.MLDSA87.PrivateKey(accessControl: ac).dataRepresentation)
         #endif
         _ = try? items.delete(name: account)
@@ -227,17 +233,17 @@ final class ExtensionClientKey: DeviceKey, @unchecked Sendable {
     func classicalPublicKey() -> Data { point }
     func mldsa87PublicKey() -> Data { mldsaRaw }
 
+    /// Raw P-384 r || s over SHA-384, then the ML-DSA-87 signature (wire-format §1.4).
     func sign(message: Data) throws -> Data {
         do {
             #if targetEnvironment(simulator)
-            var sig = try P256.Signing.PrivateKey(rawRepresentation: stored.p256)
+            var sig = try P384.Signing.PrivateKey(rawRepresentation: stored.p384)
                 .signature(for: message).rawRepresentation
             sig.append(try MLDSA87.PrivateKey(integrityCheckedRepresentation: stored.mldsa87)
                 .signature(for: message))
             return sig
             #else
-            var sig = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: stored.p256)
-                .signature(for: message).rawRepresentation
+            var sig = try EnclaveP384.sign(stored.p384, message, nil)
             sig.append(try SecureEnclave.MLDSA87.PrivateKey(dataRepresentation: stored.mldsa87)
                 .signature(for: message))
             return sig
@@ -250,12 +256,12 @@ final class ExtensionClientKey: DeviceKey, @unchecked Sendable {
     private static func publicKeys(_ s: Stored) throws -> (Data, Data) {
         #if targetEnvironment(simulator)
         return (
-            try P256.Signing.PrivateKey(rawRepresentation: s.p256).publicKey.x963Representation,
+            try P384.Signing.PrivateKey(rawRepresentation: s.p384).publicKey.x963Representation,
             try MLDSA87.PrivateKey(integrityCheckedRepresentation: s.mldsa87).publicKey.rawRepresentation
         )
         #else
         return (
-            try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: s.p256).publicKey.x963Representation,
+            try EnclaveP384.publicPoint(s.p384, nil),
             try SecureEnclave.MLDSA87.PrivateKey(dataRepresentation: s.mldsa87).publicKey.rawRepresentation
         )
         #endif
