@@ -181,6 +181,14 @@ pub trait Liveness: Send + Sync {
     fn release(&self, name: &str);
 }
 
+/// A new liveness secret, made once by the app when the extension is turned on and kept in
+/// the shared keychain group.
+pub fn new_liveness_secret() -> Zeroizing<[u8; 32]> {
+    let mut s = Zeroizing::new([0u8; 32]);
+    crate::signing::random_bytes(&mut *s);
+    s
+}
+
 /// A [`Liveness`] with the app's secret: what each side uses to mark and check requests.
 pub struct Waiters {
     state: std::sync::Arc<dyn Liveness>,

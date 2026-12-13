@@ -131,6 +131,19 @@ impl ExtendedKeyUsageValidator for AnyEku {
     }
 }
 
+/// The chain a keychain token presents for a key at `now` (docs/cryptotokenkit.md,
+/// "Certificates"): the manifest's certificates, leaf first, or none when the leaf has expired
+/// or can't be read. The extension then publishes a bare key.
+pub fn presentable(certificates: &[Vec<u8>], now: u64) -> &[Vec<u8>] {
+    let Some(leaf) = certificates.first() else {
+        return &[];
+    };
+    match Certificate::from_der(leaf) {
+        Ok(c) if now <= not_after(&c) => certificates,
+        _ => &[],
+    }
+}
+
 /// A certificate's subject, for messages.
 pub fn subject(cert: &Certificate) -> String {
     cert.tbs_certificate().subject().to_string()
@@ -657,6 +670,28 @@ mod tests {
             Ok(_) => panic!("accepted; wanted a refusal with {want:?}"),
             Err(e) => assert!(e.contains(want), "{e:?} doesn't say {want:?}"),
         }
+    }
+
+    #[test]
+    fn a_token_presents_the_chain_until_its_leaf_expires() {
+        let s = setup();
+        let leaf = s.inter.issue_leaf(
+            "sign",
+            s.key.spki(),
+            LeafOptions {
+                not_after: NOW + 1000,
+                ..Default::default()
+            },
+        );
+        let chain = vec![leaf, s.inter.cert.clone()];
+        assert_eq!(presentable(&chain, NOW), &chain[..]);
+        assert_eq!(presentable(&chain, NOW + 1000), &chain[..]);
+        assert!(presentable(&chain, NOW + 1001).is_empty(), "expired leaf");
+        assert!(
+            presentable(&[vec![0x30, 0x00]], NOW).is_empty(),
+            "unreadable leaf"
+        );
+        assert!(presentable(&[], NOW).is_empty());
     }
 
     #[test]

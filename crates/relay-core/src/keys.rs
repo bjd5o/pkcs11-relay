@@ -662,6 +662,18 @@ impl PublicKey {
         }
     }
 
+    /// The key as Security.framework's `SecKeyCreateWithData` and a keychain token item take
+    /// it: the uncompressed X9.63 point for P-256 and P-384, the PKCS#1 `RSAPublicKey` DER for
+    /// RSA. `None` for the algorithms the keychain doesn't have (X25519, Ed25519, dual keys).
+    pub fn sec_key_data(&self) -> Option<Vec<u8>> {
+        use rsa::pkcs1::EncodeRsaPublicKey;
+        match &self.material {
+            Material::P256(_) | Material::P384(_) => self.ec_point(),
+            Material::Rsa(k) => k.to_pkcs1_der().ok().map(|d| d.as_bytes().to_vec()),
+            _ => None,
+        }
+    }
+
     /// `CKA_EC_PARAMS` for EC keys.
     pub fn ec_params(&self) -> Option<&'static [u8]> {
         match self.algorithm {
