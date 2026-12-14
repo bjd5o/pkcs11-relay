@@ -158,6 +158,8 @@ Pass: the approval is refused before any NFC prompt ("the app that asked has sto
 
 Record whether the extension kept waiting after the caller died (the request still listed) or stopped (gone within 5 s).
 
+Since 2026-12-14 the extension withdraws a request when CryptoTokenKit ends the caller's token session. To see whether iOS did, connect the iPhone to the Mac and filter Console on subsystem `pkcs11-relay.keychain`. Look for "session N terminated; ending its wait" after the caller is killed, then "request …: its caller has gone; withdrawn". Record the time between the kill and the termination.
+
 ### 5. Locked phone; relay unreachable; off the local network [BRIAN]
 
 - **a. Locked:**
