@@ -46,7 +46,7 @@ apps/apple/
 | Wake-up | Part A: none. The user opens the app, which long-polls in the foreground. Part B: APNs (see below). | The gate does not need push. Push needs an Apple Developer team and a `.p8` key on the relay. |
 | Approval screen | Spec MVP: client, host, purpose, key label and role, operation, time left. Content is shown as hex and SHA-256, with the requester's claims visually separated. The view model comes from Rust; Swift only renders it. | Swift never interprets protocol fields. |
 
-Unchanged from the spec and milestones 1–4: the five-step response format, context strings, one role per key, no PIN caching, and stopping after one wrong PIN. That last rule now applies to the app too: after a rejected PIN the app refuses further card operations until the user acts again. It never retries on its own.
+Unchanged from the spec and milestones 1–4: the five-step response format, context strings, one role per key, no PIN caching, and stopping after one wrong PIN. That last rule now applies to the app too: after a rejected PIN the app refuses further card operations until the user acts again. It never retries on its own. Superseded for the app on 2026-12-14 (decisions, "The app stops card operations only when a wrong PIN leaves the last try"): the app stops only when a wrong PIN leaves the card 1 try or none, and still never retries on its own. The headless test approver keeps stopping after one wrong PIN.
 
 ## Tasks
 

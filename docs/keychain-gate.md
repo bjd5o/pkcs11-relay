@@ -6,7 +6,7 @@ Result for each check: pass, fail, or a note when the plan asks only to record w
 
 ## Setup
 
-Run the commands from a checkout of `claude/ctk-extension` (this worktree), so `target/debug` holds this branch's relay. The gate files live in the main checkout, where `gate-m5/` is git-ignored; set `G=/Users/bjd/Projects/pkcs11-relay/gate-m5/ctk` in each shell first.
+Run the commands from a checkout of `main` (the extension merged as #18 on 2026-12-14; the 2026-12-14 run used `claude/ctk-extension`), so `target/debug` holds a relay with the keychain changes. The gate files live in the main checkout, where `gate-m5/` is git-ignored; set `G=/Users/bjd/Projects/pkcs11-relay/gate-m5/ctk` in each shell first.
 
 - **Relay:** `gate-m5/ctk/`, prepared 2026-12-13. It copies the PQ gate relay (`gate-m5/pq/`) with these changes:
   - the same throwaway P-384 manifest signer and relay CA;
@@ -14,16 +14,18 @@ Run the commands from a checkout of `claude/ctk-extension` (this worktree), so `
   - an empty database;
   - the manifest re-signed as version 6: attest keys for both cards; `hw-auth` (auth, P-256), `hw-sign` (sign, P-256) and `hw-unseal` (encrypt, RSA-2048) on both. No certificates, no `accepts_digest`.
 - **Cards:** the 5C NFC (serial 24955303) for the iPhone over NFC and the iPad over USB-C. The 5C nano (35200622) isn't needed.
-- **Device ids:** `iphone-ctk`, `ipad-ctk`, `mac-ctk`. Their keychain clients are `<device id>-keychain`.
+- **Device ids:** `iphone-ctk`, `ipad-ctk`, `mac-ctk`. Their keychain clients are `<device id>-keychain`. The relay refuses a setup link whose device id it already has (`DeviceIdTaken`), so after deleting and reinstalling the app, or setting a device up again, make its link with a new id (`iphone-ctk2`, `mac-ctk2` in the 2026-12-14 run).
 
 ### S1. Builds [BRIAN]
 
-From a checkout of `claude/ctk-extension`, with `apps/apple/Config/Local.xcconfig` holding the team and the `sh.bjd` prefix:
+From a checkout of `main`, with `apps/apple/Config/Local.xcconfig` holding the team and the `sh.bjd` prefix:
 
 ```sh
 flox activate -- apps/apple/build-xcframework.sh        # all slices
 (cd apps/apple && flox activate -- xcodegen -q)
 ```
+
+`tests/sim-e2e.sh` rebuilds `RelayFFI.xcframework` with only the simulator and macOS slices and the `test-card` feature, so an iPhone or iPad build then fails to link. After running it, run `build-xcframework.sh` again (all slices, no test card) before building for a device. `tests/sim-provider.sh` does the same to `RelayPKCS11.xcframework`, which only SampleSigner links.
 
 In Xcode, run **RelayApprover** (Debug; it embeds `RelayKeychain`) on the iPhone, the iPad and the Mac. Run **KeychainCaller** on the iPhone and the iPad. Automatic signing registers the new extension and caller bundle ids and the shared keychain group.
 
@@ -33,6 +35,8 @@ In Xcode, run **RelayApprover** (Debug; it embeds `RelayKeychain`) on the iPhone
 cargo build -p relay-server -p relayctl
 target/debug/relay-server --config $G/relay.toml 2>&1 | tee $G/relay.log
 ```
+
+The relay's APNs topic must be the app's bundle id, `$(BUNDLE_ID_PREFIX).relay-approver` with the prefix from `apps/apple/Config/Local.xcconfig` (for the 2026-12-14 run, `sh.bjd.pkcs11-relay.relay-approver`). Otherwise every push fails with `DeviceTokenNotForTopic`. Local requests still work, since the extension posts their notification itself, so only relayed requests show it.
 
 macOS asks whether `relay-server` may accept incoming connections: **Allow**, or the phone and iPad can't reach it (seen 2026-12-13; until then only localhost works).
 
