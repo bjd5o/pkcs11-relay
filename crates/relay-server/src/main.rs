@@ -41,6 +41,8 @@ enum Admin {
         #[command(subcommand)]
         command: ListRevoke,
     },
+    /// Clients removed by a revocation or by hand, kept for good, as JSON lines.
+    FormerClients,
     Devices {
         #[command(subcommand)]
         command: ListRevoke,
@@ -138,6 +140,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 Admin::Clients {
                     command: ListRevoke::Revoke { id },
                 } => a::revoke_client(&db, &id).await,
+                Admin::FormerClients => a::list_former_clients(&db).await,
                 Admin::Devices {
                     command: ListRevoke::List,
                 } => a::list_devices(&db).await,

@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use relay_approver::relay::RelayClient;
 use relay_approver::{
     ApproverError, Checked, ClientState, Engine, EngineConfig, PairingView, PendingRequest,
-    Rejection,
+    RateLimit, Rejection,
 };
 use relay_core::keys::Signature;
 use relay_core::piv::{self, PivError};
@@ -33,6 +33,9 @@ use relay_core::{
 use zeroize::Zeroizing;
 
 uniffi::setup_scaffolding!();
+
+mod keychain;
+pub use keychain::*;
 
 fn now() -> u64 {
     std::time::SystemTime::now()
@@ -49,8 +52,12 @@ pub enum RelayError {
     NotEnrolled,
     #[error("the YubiKey holds no attest key from the manifest: {detail}")]
     NoAttestKey { detail: String },
-    #[error("wrong PIN, {retries} tries left; no further attempt until you retry")]
+    #[error("wrong PIN, {retries} tries left")]
     PinRejected { retries: u8 },
+    /// An earlier wrong PIN left the YubiKey its last try: nothing is tried until the person
+    /// allows it on Status (`clear_pin_failure`).
+    #[error("an earlier PIN was rejected and the YubiKey has {retries} tries left; allow another try on Status when you're sure of the PIN")]
+    PinLatched { retries: u8 },
     #[error("PIN blocked")]
     PinBlocked,
     #[error("YubiKey: {message}")]
@@ -63,6 +70,15 @@ pub enum RelayError {
     Relay { message: String },
     #[error("no such pending item")]
     Unknown,
+    /// The keychain extension stopped waiting for this request: nothing ran.
+    #[error("the app that asked has stopped waiting; nothing was done")]
+    Abandoned,
+    /// The shared keychain items failed.
+    #[error("{message}")]
+    KeychainStore { message: String },
+    /// The local answer was given, but couldn't be queued for the relay's log.
+    #[error("answered, but not queued for the relay's log: {message}")]
+    AuditNotQueued { message: String },
 }
 
 impl From<ApproverError> for RelayError {
@@ -71,6 +87,7 @@ impl From<ApproverError> for RelayError {
             ApproverError::NotEnrolled => RelayError::NotEnrolled,
             ApproverError::NoAttestKey(detail) => RelayError::NoAttestKey { detail },
             ApproverError::PinRejected { retries } => RelayError::PinRejected { retries },
+            ApproverError::PinLatched { retries } => RelayError::PinLatched { retries },
             ApproverError::PinBlocked => RelayError::PinBlocked,
             ApproverError::Card(e) => RelayError::Card {
                 message: e.to_string(),
@@ -78,6 +95,11 @@ impl From<ApproverError> for RelayError {
             ApproverError::Signer(m) => RelayError::Signer { message: m },
             ApproverError::Invalid(m) => RelayError::Invalid { message: m },
             ApproverError::Relay(m) => RelayError::Relay { message: m },
+            ApproverError::Abandoned => RelayError::Abandoned,
+            ApproverError::Store(e) => RelayError::KeychainStore {
+                message: e.to_string(),
+            },
+            ApproverError::AuditNotQueued(message) => RelayError::AuditNotQueued { message },
         }
     }
 }
@@ -270,7 +292,10 @@ pub struct Status {
     pub max_client_grant_window_secs: u64,
     pub attestation: Option<AttestationStatus>,
     pub keys: Vec<KeyInfo>,
+    /// Card operations are stopped after a wrong PIN (see `pin_tries_left`).
     pub pin_failed: bool,
+    /// While `pin_failed`: the tries the YubiKey had left (0: the PIN is blocked).
+    pub pin_tries_left: Option<u8>,
 }
 
 /// The approval screen for one request. Everything here comes from the core's checks; the
@@ -289,12 +314,29 @@ pub struct RequestView {
     pub input_sha256: String,
     pub input_preview_hex: String,
     pub input_truncated: bool,
+    /// Set when the input is a digest the requester computed (`CKM_ECDSA`, `CKM_RSA_PKCS`):
+    /// show it in full and say that the content itself can't be shown.
+    pub digest: Option<DigestInfoView>,
     pub claimed_host: String,
     pub claimed_purpose: String,
     pub claimed_consumer: String,
+    /// A request from this device's keychain extension (the local route): the calling app is
+    /// unknown, and the answer goes back through the shared store.
+    pub local: bool,
     /// Shown above the request when this device hasn't accepted the client yet, or its grant
     /// lapsed: approving accepts it and renews the grant.
     pub notice: Option<ClientNotice>,
+}
+
+/// A digest to show in full, so it can be compared with a hash computed elsewhere.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DigestInfoView {
+    /// Lowercase hex: for a `DigestInfo`, the digest inside it.
+    pub hex: String,
+    /// `SHA-256` and so on, when known.
+    pub algorithm: Option<String>,
+    /// True when the algorithm is only guessed from the digest's length.
+    pub algorithm_by_length: bool,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -366,6 +408,10 @@ pub struct PairingInfo {
     pub fingerprint: String,
     /// Derived here from the client's key; compare it with the client's log.
     pub code: String,
+    /// `None` for any other client. For this device's keychain client (`<device-id>-keychain`):
+    /// `true` when the key is the one the app created, which needs no code comparison, and
+    /// `false` when it isn't, which `approve_pairing` refuses.
+    pub own_keychain: Option<bool>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -374,7 +420,8 @@ pub struct Inbox {
     pub pairings: Vec<PairingInfo>,
     /// Requests that failed checks, waiting for `answer_rejections` (or to expire).
     pub rejected: u32,
-    /// The same requests, each with the reason it failed.
+    /// The same requests, each with the reason it failed, except a rate-limit refusal for a
+    /// client already listed within the last minute.
     pub rejections: Vec<RejectionInfo>,
 }
 
@@ -434,9 +481,15 @@ fn request_view(p: &PendingRequest, m: &Manifest) -> RequestView {
         input_sha256: v.input_sha256.clone(),
         input_preview_hex: v.input_preview_hex.clone(),
         input_truncated: v.input_truncated,
+        digest: v.digest.as_ref().map(|d| DigestInfoView {
+            hex: d.hex.clone(),
+            algorithm: d.algorithm.map(|a| a.as_str().to_string()),
+            algorithm_by_length: d.source == Some(relay_core::content::DigestSource::Length),
+        }),
         claimed_host: v.claims.host.clone(),
         claimed_purpose: v.claims.purpose.clone(),
         claimed_consumer: v.claims.consumer.clone(),
+        local: false,
     }
 }
 
@@ -541,6 +594,8 @@ struct Inflight {
     requests: HashMap<String, PendingRequest>,
     rejections: HashMap<String, Rejection>,
     pairings: HashMap<String, PairingView>,
+    /// Requests from this device's keychain extension, through the shared store.
+    local: HashMap<String, PendingRequest>,
     /// Request ids already handled, so a re-listed request is not shown twice.
     seen: std::collections::HashSet<String>,
 }
@@ -563,6 +618,8 @@ pub struct Approver {
     admin_binding: Mutex<Option<Vec<u8>>>,
     /// What `GET /v1/clients` said about each client's host and last call (relay's word).
     client_hints: Mutex<HashMap<String, (String, u64)>>,
+    /// The keychain extension's shared items, while the extension is on.
+    keychain: Mutex<Option<Arc<keychain::KeychainSide>>>,
 }
 
 #[uniffi::export]
@@ -617,6 +674,8 @@ impl Approver {
                 attestation_window_secs: config.attestation_window_secs,
                 skew_secs: config.skew_secs,
                 renew_attestation: true,
+                rate_limit: Some(RateLimit::default()),
+                pin_latch_at: relay_approver::PIN_LATCH_LAST_TRY,
             },
             manifest,
             device,
@@ -655,6 +714,7 @@ impl Approver {
             admin,
             admin_binding: Mutex::new(saved.admin_binding),
             client_hints: Mutex::new(HashMap::new()),
+            keychain: Mutex::new(None),
         }))
     }
 
@@ -703,6 +763,7 @@ impl Approver {
                 .map(|k| key_info(k, None))
                 .collect(),
             pin_failed: self.engine.pin_failed(),
+            pin_tries_left: self.engine.pin_latch(),
         }
     }
 
@@ -853,6 +914,16 @@ impl Approver {
         inflight.pairings.clear();
         for p in &items.pairings {
             if let Ok(v) = self.engine.pairing_view(p) {
+                // Two pendings may claim this device's keychain client id: keep the one whose
+                // key the app created, so another key can't hide it.
+                let own = |v: &PairingView| self.own_keychain_pairing(&v.client_id, &v.public_key);
+                if inflight
+                    .pairings
+                    .get(&v.client_id)
+                    .is_some_and(|e| own(e) == Some(true))
+                {
+                    continue;
+                }
                 inflight.pairings.insert(v.client_id.clone(), v);
             }
         }
@@ -878,13 +949,16 @@ impl Approver {
                 host: v.host.clone(),
                 fingerprint: v.public_key.fingerprint().as_str().to_string(),
                 code: v.code.clone(),
+                own_keychain: self.own_keychain_pairing(&v.client_id, &v.public_key),
             })
             .collect();
         pairings.sort_by(|a, b| a.client_id.cmp(&b.client_id));
         inflight.rejections.retain(|_, r| r.expires_at() > t);
+        // A repeated rate-limit refusal is answered but not listed: one row per client a minute.
         let mut rejections: Vec<RejectionInfo> = inflight
             .rejections
             .iter()
+            .filter(|(_, r)| !r.quiet)
             .map(|(id, r)| RejectionInfo {
                 request_id: id.clone(),
                 client_id: r.client_id().to_string(),
@@ -910,38 +984,26 @@ impl Approver {
         pin: Vec<u8>,
     ) -> Result<ApprovalOutcome, RelayError> {
         let pin = Zeroizing::new(pin);
+        if let Some(r) = self.answer_local(
+            &request_id,
+            keychain::LocalAnswer::Approve {
+                card: card.clone(),
+                pin: pin.clone(),
+            },
+        ) {
+            return r;
+        }
         let p = self.take_request(&request_id)?;
         let a = self.engine.approve(&p, &mut Card(card), &pin, now())?;
         self.relay.post_response(a.req_id, &a.response)?;
-        let renewed = a.renewed_attestation.is_some();
-        if renewed {
-            self.register()?;
-        }
-        let mut grant_renewal_error = a.grant_renewal_error;
-        let mut grant_renewed = false;
-        if let Some(g) = &a.renewed_grant {
-            // A plain renewal: the relay-auth key may post it (wire-format §10).
-            let post = self.engine.grant_post(&p.request.fields.client_id, g);
-            match self
-                .relay
-                .post_json(&post.path, &post.body, "posting the renewed grant")
-            {
-                Ok(()) => grant_renewed = true,
-                Err(e) => grant_renewal_error = Some(e.to_string()),
-            }
-        }
-        Ok(ApprovalOutcome {
-            approved: a.approved,
-            card_error: a.card_error.map(|e| e.to_string()),
-            renewed,
-            renewal_error: a.renewal_error,
-            grant_renewed,
-            grant_renewal_error,
-        })
+        self.after_approval(&p, a)
     }
 
     /// The person denied `request_id`.
     pub fn deny(&self, request_id: String) -> Result<(), RelayError> {
+        if let Some(r) = self.answer_local(&request_id, keychain::LocalAnswer::Deny) {
+            return r.map(|_| ());
+        }
         let p = self.take_request(&request_id)?;
         let r = self.engine.deny(&p, now())?;
         Ok(self.relay.post_response(p.req_id(), &r)?)
@@ -985,6 +1047,11 @@ impl Approver {
             .get(&client_id)
             .cloned()
             .ok_or(RelayError::Unknown)?;
+        if self.own_keychain_pairing(&view.client_id, &view.public_key) == Some(false) {
+            return Err(invalid(
+                "this pairing claims to be this device's keychain, but its key isn't the one this app created: refused",
+            ));
+        }
         let keys: Vec<Fingerprint> = keys
             .iter()
             .map(|k| Fingerprint::parse(k).map_err(invalid))
@@ -1204,6 +1271,40 @@ impl Approver {
 }
 
 impl Approver {
+    /// After the card part of an approval, either route: re-register when the attestation
+    /// was renewed, and post a grant renewed in the same session.
+    fn after_approval(
+        &self,
+        p: &PendingRequest,
+        a: relay_approver::Approval,
+    ) -> Result<ApprovalOutcome, RelayError> {
+        let renewed = a.renewed_attestation.is_some();
+        if renewed {
+            self.register()?;
+        }
+        let mut grant_renewal_error = a.grant_renewal_error;
+        let mut grant_renewed = false;
+        if let Some(g) = &a.renewed_grant {
+            // A plain renewal: the relay-auth key may post it (wire-format §10).
+            let post = self.engine.grant_post(&p.request.fields.client_id, g);
+            match self
+                .relay
+                .post_json(&post.path, &post.body, "posting the renewed grant")
+            {
+                Ok(()) => grant_renewed = true,
+                Err(e) => grant_renewal_error = Some(e.to_string()),
+            }
+        }
+        Ok(ApprovalOutcome {
+            approved: a.approved,
+            card_error: a.card_error.map(|e| e.to_string()),
+            renewed,
+            renewal_error: a.renewal_error,
+            grant_renewed,
+            grant_renewal_error,
+        })
+    }
+
     fn admin_relay(&self) -> Result<&RelayClient, RelayError> {
         self.admin
             .as_ref()

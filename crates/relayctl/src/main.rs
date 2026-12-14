@@ -269,6 +269,41 @@ enum ManifestCmd {
         /// The longest client grant window approvers accept, e.g. `30d`.
         #[arg(long, value_parser = util::parse_duration)]
         max_client_grant_window: Option<u64>,
+        /// Whether the key given by --key also signs digests (`sign` keys with an RSA, P-256
+        /// or P-384 key only). The approver can't show what a digest is of.
+        #[arg(long, requires = "key")]
+        accepts_digest: Option<bool>,
+        /// With --accepts-digest: the key, by fingerprint (`sha256:…`) or label.
+        #[arg(long, requires = "accepts_digest")]
+        key: Option<String>,
+        /// With --key as a label: the token it is on, when labels repeat across tokens.
+        #[arg(long, requires = "key")]
+        token: Option<String>,
+    },
+    /// Validate a key's certificate chain against a root and store it on the key the leaf
+    /// holds: signatures, CA constraints, path length, name constraints, validity now, key
+    /// match and key usage for the role. Refuses what it can't check. Trust stays with
+    /// whoever relies on the certificate; the root is not stored.
+    AddCertificate {
+        #[arg(long)]
+        manifest: PathBuf,
+        /// PEM: the leaf first, then any intermediates. Not the root.
+        #[arg(long)]
+        chain: PathBuf,
+        /// PEM: the one root to validate against.
+        #[arg(long)]
+        ca: PathBuf,
+    },
+    /// Take a key's certificates off.
+    RemoveCertificate {
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long, conflicts_with = "label")]
+        fingerprint: Option<String>,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long)]
+        token: Option<String>,
     },
     /// List a client identity key in `revoked_clients`: the relay and every approver refuse
     /// it (an emergency stop; sign and publish the manifest afterwards).
@@ -546,6 +581,9 @@ fn run(cli: Cli) -> Result<(), String> {
                 require_hardware_attestation,
                 max_attestation_window,
                 max_client_grant_window,
+                accepts_digest,
+                key,
+                token,
             } => {
                 manifest::set(
                     &m,
@@ -553,6 +591,14 @@ fn run(cli: Cli) -> Result<(), String> {
                     max_attestation_window,
                     max_client_grant_window,
                 )?;
+                if let (Some(a), Some(k)) = (accepts_digest, key.as_deref()) {
+                    let (fp, label) = if k.starts_with("sha256:") {
+                        (Some(k), None)
+                    } else {
+                        (None, Some(k))
+                    };
+                    manifest::set_accepts_digest(&m, fp, label, token.as_deref(), a)?;
+                }
                 print!("{}", manifest::show(&m, &hw::Anchors::load(None)?)?);
                 Ok(())
             }
@@ -599,6 +645,44 @@ fn run(cli: Cli) -> Result<(), String> {
                 println!("removed {n} key(s)");
                 Ok(())
             }
+            ManifestCmd::AddCertificate {
+                manifest: m,
+                chain,
+                ca,
+            } => {
+                let a = manifest::add_certificate(&m, &chain, &ca, util::now())?;
+                println!(
+                    "{} certificates for {} ({}):",
+                    if a.replaced { "replaced the" } else { "added" },
+                    a.label,
+                    a.fingerprint
+                );
+                for s in &a.summary.subjects {
+                    println!("  {s}");
+                }
+                println!("earliest expiry {}", util::utc(a.summary.not_after));
+                if a.expires_before_valid_until {
+                    eprintln!(
+                        "warning: a certificate in the chain expires before the manifest's valid_until"
+                    );
+                }
+                Ok(())
+            }
+            ManifestCmd::RemoveCertificate {
+                manifest: m,
+                fingerprint,
+                label,
+                token,
+            } => {
+                manifest::remove_certificate(
+                    &m,
+                    fingerprint.as_deref(),
+                    label.as_deref(),
+                    token.as_deref(),
+                )?;
+                println!("certificates removed");
+                Ok(())
+            }
             ManifestCmd::Show {
                 manifest: m,
                 attestation_roots,
@@ -636,6 +720,9 @@ fn run(cli: Cli) -> Result<(), String> {
                     m.display(),
                     manifest::sig_path(&m).display()
                 );
+                for w in manifest::expiry_warnings(&m, util::now())? {
+                    eprintln!("warning: {w}");
+                }
                 Ok(())
             }
             ManifestCmd::Verify {

@@ -232,6 +232,8 @@ mod tests {
                 id: vec![id],
                 token: "t".into(),
                 public_key: pk,
+                certificates: Vec::new(),
+                accepts_digest: false,
                 hardware_attestation: hw,
             };
             let json = ManifestDraft {

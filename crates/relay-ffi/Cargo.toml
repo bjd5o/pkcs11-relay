@@ -25,6 +25,7 @@ test-card = ["dep:relay-softcard"]
 [dependencies]
 relay-core.workspace = true
 relay-approver.workspace = true
+relay-client.workspace = true
 relay-softcard = { workspace = true, optional = true }
 uniffi.workspace = true
 serde_json.workspace = true
@@ -34,6 +35,7 @@ hex.workspace = true
 base64.workspace = true
 
 [dev-dependencies]
+p256.workspace = true
 relay-softcard.workspace = true
 relay-server.workspace = true
 relay-test-approver.workspace = true

@@ -11,6 +11,7 @@ pub struct Metrics {
     pub responses_approved: AtomicU64,
     pub responses_denied: AtomicU64,
     pub responses_error: AtomicU64,
+    pub local_audits: AtomicU64,
     pub push_failures: AtomicU64,
     pub auth_failures: AtomicU64,
     pub approval_latency_seconds_sum: AtomicU64,
@@ -65,6 +66,11 @@ impl Metrics {
             "responses_error_total",
             "Signed errors.",
             self.responses_error.load(Relaxed),
+        );
+        counter(
+            "local_audits_total",
+            "Operations answered on a device and posted for the log.",
+            self.local_audits.load(Relaxed),
         );
         counter(
             "push_failures_total",

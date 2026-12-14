@@ -147,6 +147,7 @@ struct ClientDetailView: View {
                 .disabled(!ready)
                 Button("Revoke", role: .destructive) { confirmRevoke = true }
                     .disabled(!ready)
+                PinLatchNotice()
             } footer: {
                 Text("Your YubiKey signs each change; every approver follows it. Revoking takes effect here at once and reaches the other approvers through the relay.")
             }

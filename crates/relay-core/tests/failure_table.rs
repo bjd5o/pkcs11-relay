@@ -472,3 +472,65 @@ fn grant_reasons_are_denials() {
         assert_eq!(out.ckr(), ckr::FUNCTION_REJECTED);
     }
 }
+
+// --- Digest on a sign key without accepts_digest: CKR_MECHANISM_INVALID before any request;
+// sent anyway, refused early by a relay with the manifest and denied by the approver
+// (`relay-approver` tests: signed `policy` denial) ---
+
+#[test]
+fn row_digest_on_a_sign_key_without_accepts_digest() {
+    let fx = load();
+    let digest = [0x5a_u8; 32];
+    let e = local_request(&fx, Role::Sign, Op::Sign, Mechanism::Ecdsa, 32).unwrap_err();
+    assert_eq!(e, Error::MechanismInvalid);
+    assert_eq!(e.ckr(), Some(ckr::MECHANISM_INVALID));
+    assert_eq!(e.failure_row(), FailureRow::MechanismNotAllowed);
+
+    // A modified provider sends it anyway.
+    let (req, _, _) = fx.sign_request(b"msg");
+    let mut forged = req.fields.clone();
+    forged.mechanism = Mechanism::Ecdsa;
+    forged.input = digest.to_vec();
+    let forged = forged
+        .clone()
+        .with_signature(fx.client.sign(&forged.to_be_signed()));
+    let sign = fx.key(Role::Sign);
+    let approved = [sign.fingerprint.clone()];
+    let relay = |m: Option<&relay_core::Manifest>| {
+        relay_core::request::verify_for_relay(
+            forged.bytes(),
+            CLIENT_ID,
+            &fx.client.public_key(),
+            &approved,
+            m,
+            NOW,
+            SKEW,
+        )
+        .map(|_| ())
+    };
+    assert_eq!(relay(Some(&fx.manifest)), Err(Error::MechanismInvalid));
+    // Without its own manifest the relay can't tell; the approver still refuses.
+    assert_eq!(relay(None), Ok(()));
+
+    // With accepts_digest the same request passes the relay and the local check.
+    let mut digest_manifest = fx.manifest.clone();
+    for k in &mut digest_manifest.keys {
+        if k.fingerprint == sign.fingerprint {
+            k.accepts_digest = true;
+        }
+    }
+    assert_eq!(relay(Some(&digest_manifest)), Ok(()));
+    let key = digest_manifest.key(&sign.fingerprint).unwrap();
+    UnsignedRequest::new(
+        CLIENT_ID,
+        key,
+        Op::Sign,
+        Mechanism::Ecdsa,
+        digest.to_vec(),
+        ctx(),
+        ReplyKey::generate().public_bytes(),
+        NOW,
+        NOW + 90,
+    )
+    .unwrap();
+}

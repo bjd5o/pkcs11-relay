@@ -1,0 +1,10 @@
+{
+  "accepts_digest": true,
+  "algorithm": "ed25519",
+  "description": "accepts_digest adds nothing to Ed25519: CKM_ECDSA stays refused",
+  "expect": "MechanismInvalid",
+  "input": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "mechanism": "CKM_ECDSA",
+  "op": "sign",
+  "role": "sign"
+}

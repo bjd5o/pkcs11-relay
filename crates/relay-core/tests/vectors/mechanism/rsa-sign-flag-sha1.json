@@ -1,0 +1,10 @@
+{
+  "accepts_digest": true,
+  "algorithm": "rsa-2048",
+  "description": "a SHA-1 DigestInfo on a sign key",
+  "expect": "DataInvalid",
+  "input": "3021300906052b0e03021a050004145a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "mechanism": "CKM_RSA_PKCS",
+  "op": "sign",
+  "role": "sign"
+}

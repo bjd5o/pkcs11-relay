@@ -180,10 +180,69 @@ pub fn locate(s: &Search) -> Result<Located, String> {
     }
 }
 
+impl Config {
+    /// What relay-client's discovery needs, with the host name resolved now.
+    pub fn client_config(&self) -> relay_client::discovery::ClientConfig {
+        relay_client::discovery::ClientConfig {
+            relay_url: self.relay_url.clone(),
+            relay_ca_file: self.relay_ca_file.clone(),
+            manifest_url: self.manifest_url.clone(),
+            manifest_cache: self.manifest_cache.clone(),
+            client_id: self.client_id.clone(),
+            host: host_name(self),
+            skew_secs: self.skew_secs,
+            keys_cache_secs: self.keys_cache_secs,
+            manifest_refresh_secs: self.manifest_refresh_secs,
+            policy: self.policy.clone(),
+        }
+    }
+}
+
+/// The host name for requests and pairing: the configured `host`, else the system's.
+pub fn host_name(cfg: &Config) -> String {
+    if let Some(h) = &cfg.host {
+        return h.clone();
+    }
+    let system = gethostname::gethostname();
+    let files = ["/proc/sys/kernel/hostname", "/etc/hostname"]
+        .into_iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok());
+    std::iter::once(system.to_string_lossy().into_owned())
+        .chain(files)
+        .chain(std::env::var("HOSTNAME").ok())
+        .map(|h| h.trim().chars().take(255).collect::<String>())
+        .find(|h| !h.is_empty())
+        .unwrap_or_else(|| "unknown".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::{HashMap, HashSet};
+
+    fn host_config(host: Option<&str>) -> Config {
+        let mut text = String::from(
+            "relay_url = \"https://relay.test\"\nmanifest_url = \"file:///m.json\"\n\
+             manifest_signer = \"/s.asc\"\nmanifest_cache = \"/c\"\nclient_id = \"c1\"\n\
+             client_key = \"/k.pem\"\n",
+        );
+        if let Some(h) = host {
+            text.push_str(&format!("host = \"{h}\"\n"));
+        }
+        toml::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn the_host_name_comes_from_the_system() {
+        let h = host_name(&host_config(None));
+        assert!(!h.is_empty() && h != "unknown", "got {h:?}");
+        assert!(h.len() <= 255);
+    }
+
+    #[test]
+    fn the_configured_host_name_wins() {
+        assert_eq!(host_name(&host_config(Some("build-01"))), "build-01");
+    }
 
     fn run(vars: &[(&str, &str)], files: &[&str], apple: bool) -> Result<Located, String> {
         let vars: HashMap<String, OsString> = vars

@@ -17,6 +17,7 @@ ml-dsa.workspace = true
 ed25519-dalek.workspace = true
 hpke.workspace = true
 sha2.workspace = true
+hmac.workspace = true
 pgp.workspace = true
 rsa.workspace = true
 serde.workspace = true

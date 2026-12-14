@@ -14,12 +14,14 @@ struct RelayApproverApp: App {
         WindowGroup(id: "main") {
             ContentView()
                 .environmentObject(model)
+                .environmentObject(model.keychain)
                 .onReceive(NotificationCenter.default.publisher(for: Push.token)) { n in
                     if let hex = n.object as? String { model.setPushToken(hex) }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: Push.opened)) { _ in
                     model.tab = .requests
                     model.refresh()
+                    model.keychain.pollSoon()
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { model.becameActive() }
@@ -34,6 +36,7 @@ struct RelayApproverApp: App {
             MenuBarContent().environmentObject(model)
         } label: {
             let n = model.inbox.requests.count + model.inbox.pairings.count
+                + model.keychain.requests.count
             Image(systemName: n > 0 ? "key.fill" : "key")
             if n > 0 { Text("\(n)") }
         }
@@ -47,7 +50,7 @@ struct MenuBarContent: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        let requests = model.inbox.requests.count
+        let requests = model.inbox.requests.count + model.keychain.requests.count
         let pairings = model.inbox.pairings.count
         if model.setup == nil {
             Text("Not set up")

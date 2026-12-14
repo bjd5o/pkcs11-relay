@@ -43,3 +43,10 @@ path = "fuzz_targets/apdu_responses.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "store_items"
+path = "fuzz_targets/store_items.rs"
+test = false
+doc = false
+bench = false

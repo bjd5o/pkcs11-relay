@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use relay_approver::relay::RelayClient;
-use relay_approver::{Engine, EngineConfig};
+use relay_approver::{Engine, EngineConfig, RateLimit};
 use relay_core::setup_link::SetupLinkDraft;
 use relay_core::signing::{DeviceSigner, SoftwareKey};
 use relay_core::{HardwarePolicy, ManifestSigner, PgpSecretKey};
@@ -134,6 +134,8 @@ fn setup_links_admit_devices_once_and_a_revoked_signer_stops_service() {
             attestation_window_secs: 86_400,
             skew_secs: 60,
             renew_attestation: true,
+            rate_limit: Some(RateLimit::default()),
+            pin_latch_at: relay_approver::PIN_LATCH_LAST_TRY,
         },
         manifest,
         device,

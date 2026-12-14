@@ -1,0 +1,10 @@
+{
+  "accepts_digest": false,
+  "algorithm": "rsa-2048",
+  "description": "CKM_RSA_PKCS on an auth key takes any input of the right length",
+  "expect": "ok",
+  "input": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "mechanism": "CKM_RSA_PKCS",
+  "op": "sign",
+  "role": "auth"
+}

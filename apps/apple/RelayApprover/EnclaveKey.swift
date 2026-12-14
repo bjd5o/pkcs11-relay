@@ -9,9 +9,8 @@
 //   (wire-format §8.5). One LAContext covers a screen session of at most an hour.
 //
 // Each key is a pair that signs the same bytes (wire-format §1.4):
-// - classical: P-384, a Security.framework SecKey in the Enclave (CryptoKit has no
-//   SecureEnclave.P384). Apple documents only P-256 there; prototypes P13 and P14 showed P-384
-//   works. Its blob is the key's undocumented "toid" attribute. If the Enclave refuses P-384,
+// - classical: P-384, a Security.framework SecKey in the Enclave (Shared/EnclaveP384.swift).
+//   If the Enclave refuses P-384,
 //   P-256 through CryptoKit (decisions, 2026-12-07, "Two dual shapes").
 // - ML-DSA-87 through CryptoKit.
 // `sign` returns the raw classical r || s (96 bytes over SHA-384, or 64 over SHA-256) followed by
@@ -151,7 +150,7 @@ final class EnclaveKey: DeviceKey, @unchecked Sendable {
         let mldsa87 = try SecureEnclave.MLDSA87.PrivateKey(accessControl: ac).dataRepresentation
         let classical: Classical
         let blob: Data
-        if let p384 = try? p384Create(ac) {
+        if let p384 = try? EnclaveP384.create(ac) {
             (classical, blob) = (.p384, p384)
         } else {
             (classical, blob) = (.p256, try SecureEnclave.P256.Signing.PrivateKey(
@@ -162,55 +161,13 @@ final class EnclaveKey: DeviceKey, @unchecked Sendable {
         #endif
     }
 
-    /// A new Enclave P-384 key's "toid" blob, or an error if the Enclave refuses P-384.
-    private static func p384Create(_ ac: SecAccessControl) throws -> Data {
-        let attrs: [String: Any] = [
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeySizeInBits as String: 384,
-            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
-            kSecPrivateKeyAttrs as String: [
-                kSecAttrIsPermanent as String: false,
-                kSecAttrAccessControl as String: ac,
-            ] as [String: Any],
-        ]
-        var e: Unmanaged<CFError>?
-        guard let key = SecKeyCreateRandomKey(attrs as CFDictionary, &e) else {
-            throw cfError(e)
-        }
-        guard let blob = (SecKeyCopyAttributes(key) as? [String: Any])?["toid"] as? Data else {
-            throw EnclaveKeyError.enclave("the P-384 key has no wrapped blob")
-        }
-        return blob
-    }
-
     // MARK: using
-
-    /// The Enclave P-384 key behind a blob this Enclave made.
-    private static func p384Key(_ blob: Data, _ ctx: LAContext?) throws -> SecKey {
-        var attrs: [String: Any] = [
-            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
-            "toid": blob,
-            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-        ]
-        if let ctx { attrs[kSecUseAuthenticationContext as String] = ctx }
-        var e: Unmanaged<CFError>?
-        guard let key = SecKeyCreateWithData(Data() as CFData, attrs as CFDictionary, &e) else {
-            throw cfError(e)
-        }
-        return key
-    }
 
     /// The classical half's raw r || s.
     private static func classicalSign(_ s: Stored, _ message: Data, _ ctx: LAContext?) throws -> Data {
         switch s.classical {
         case .p384:
-            let key = try p384Key(s.classicalBlob, ctx)
-            var e: Unmanaged<CFError>?
-            guard let der = SecKeyCreateSignature(
-                key, .ecdsaSignatureMessageX962SHA384, message as CFData, &e) as Data?
-            else { throw cfError(e) }
-            return try P384.Signing.ECDSASignature(derRepresentation: der).rawRepresentation
+            return try EnclaveP384.sign(s.classicalBlob, message, ctx)
         case .p256:
             let key = try SecureEnclave.P256.Signing.PrivateKey(
                 dataRepresentation: s.classicalBlob, authenticationContext: ctx)
@@ -239,14 +196,7 @@ final class EnclaveKey: DeviceKey, @unchecked Sendable {
         let point: Data
         switch s.classical {
         case .p384:
-            guard let pub = SecKeyCopyPublicKey(try p384Key(s.classicalBlob, ctx)) else {
-                throw EnclaveKeyError.enclave("the P-384 key has no public key")
-            }
-            var e: Unmanaged<CFError>?
-            guard let x963 = SecKeyCopyExternalRepresentation(pub, &e) as Data? else {
-                throw cfError(e)
-            }
-            point = x963
+            point = try EnclaveP384.publicPoint(s.classicalBlob, ctx)
         case .p256:
             point = try SecureEnclave.P256.Signing.PrivateKey(
                 dataRepresentation: s.classicalBlob, authenticationContext: ctx
@@ -275,10 +225,6 @@ final class EnclaveKey: DeviceKey, @unchecked Sendable {
     }
     #endif
 
-    private static func cfError(_ e: Unmanaged<CFError>?) -> EnclaveKeyError {
-        guard let e = e?.takeRetainedValue() else { return .enclave("unknown error") }
-        return .enclave(CFErrorCopyDescription(e) as String)
-    }
 }
 
 /// Ask for Face ID / Touch ID once; the returned context authorizes the device key's
@@ -294,19 +240,38 @@ func evaluateBiometrics(reason: String) async throws -> LAContext? {
 }
 
 /// The key blobs (Secure Enclave-encrypted on devices) in the data-protection keychain,
-/// this device only.
+/// this device only, in the app's own access group. Every call names that group: the app also
+/// holds the group it shares with its keychain extension, which comes first in
+/// `keychain-access-groups`, and an item added without a group would land there, readable by
+/// the extension.
 enum Keychain {
     private static let service = "relay-approver"
 
-    static func read(account: String) throws -> Data? {
-        var out: AnyObject?
-        let q: [String: Any] = [
+    /// `$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)`, from Info.plist.
+    static var accessGroup: String {
+        Bundle.main.object(forInfoDictionaryKey: "RelayAppKeychainGroup") as? String ?? ""
+    }
+
+    private static func base(_ account: String) throws -> [String: Any] {
+        let group = accessGroup
+        // Never fall back to the default group, which is the shared one.
+        guard !group.isEmpty, group != KeychainShare.accessGroup else {
+            throw EnclaveKeyError.keychain(errSecMissingEntitlement)
+        }
+        return [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecAttrAccessGroup as String: group,
             kSecUseDataProtectionKeychain as String: true,
-            kSecReturnData as String: true,
+            kSecAttrSynchronizable as String: false,
         ]
+    }
+
+    static func read(account: String) throws -> Data? {
+        var out: AnyObject?
+        var q = try base(account)
+        q[kSecReturnData as String] = true
         let s = SecItemCopyMatching(q as CFDictionary, &out)
         if s == errSecItemNotFound { return nil }
         guard s == errSecSuccess else { throw EnclaveKeyError.keychain(s) }
@@ -314,25 +279,15 @@ enum Keychain {
     }
 
     static func write(account: String, data: Data) throws {
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecUseDataProtectionKeychain as String: true,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            kSecValueData as String: data,
-        ]
+        var q = try base(account)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        q[kSecValueData as String] = data
         let s = SecItemAdd(q as CFDictionary, nil)
         guard s == errSecSuccess else { throw EnclaveKeyError.keychain(s) }
     }
 
     static func delete(account: String) {
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecUseDataProtectionKeychain as String: true,
-        ]
+        guard let q = try? base(account) else { return }
         SecItemDelete(q as CFDictionary)
     }
 }

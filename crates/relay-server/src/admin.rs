@@ -14,8 +14,22 @@ pub async fn list_clients(db: &Db) -> Result<(), String> {
     Ok(())
 }
 
+pub async fn list_former_clients(db: &Db) -> Result<(), String> {
+    for c in db::list_former_clients(db)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        out(&c);
+    }
+    Ok(())
+}
+
 pub async fn revoke_client(db: &Db, id: &str) -> Result<(), String> {
-    if db::delete_client(db, id).await.map_err(|e| e.to_string())? {
+    let now = crate::state::now();
+    if db::delete_client(db, id, db::Removal::Admin, now)
+        .await
+        .map_err(|e| e.to_string())?
+    {
         eprintln!("revoked client {id}; revoke it in every approver app too");
         Ok(())
     } else {

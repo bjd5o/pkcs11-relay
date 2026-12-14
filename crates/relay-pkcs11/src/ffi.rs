@@ -764,7 +764,7 @@ fn op_init(
         return Err(CKR_KEY_FUNCTION_NOT_PERMITTED);
     }
     // Rejected locally, before anything is sent (Failure handling rows 4 and 5).
-    check_key_mechanism(obj.key.role, obj.key.algorithm, op, &mech).map_err(|e| {
+    check_key_mechanism(obj.key.key_use(), op, &mech).map_err(|e| {
         log::info(&format!(
             "refused {} with {} on {}: {e}",
             op.as_str(),
@@ -1325,7 +1325,7 @@ pub unsafe extern "C" fn C_DeriveKey(
         let aes = key_type == CKK_AES;
         let mech = Mechanism::ecdh_from_pkcs11(kdf, shared, out_len).map_err(|e| rv(&e))?;
         // Rejected locally, before anything is sent.
-        check_key_mechanism(base.key.role, base.key.algorithm, Op::Derive, &mech).map_err(|e| {
+        check_key_mechanism(base.key.key_use(), Op::Derive, &mech).map_err(|e| {
             log::info(&format!("refused derive on {}: {e}", base.key.label));
             rv(&e)
         })?;

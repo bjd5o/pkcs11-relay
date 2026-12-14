@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/relay-core",
     "crates/relay-softcard",
+    "crates/relay-client",
     "crates/relay-pkcs11",
     "crates/relay-server",
     "crates/relay-test-approver",
@@ -26,6 +27,7 @@ publish = false
 # without asking first.
 [workspace.dependencies]
 relay-core = { path = "crates/relay-core" }
+relay-client = { path = "crates/relay-client" }
 relay-softcard = { path = "crates/relay-softcard" }
 relay-server = { path = "crates/relay-server" }
 relay-pcsc = { path = "crates/relay-pcsc" }
@@ -40,6 +42,9 @@ ed25519-dalek = { version = "=3.0.0", features = ["pkcs8", "pem", "rand_core"] }
 # `mlkem` (approved 2026-12-06, docs/pqc-plan.md): MLKEM1024-P384 result sealing.
 hpke = { version = "=0.15.2", default-features = false, features = ["alloc", "getrandom", "nistp", "aes", "mlkem"] }
 sha2 = "=0.11.3"
+# Approved 2026-12-12 (keychain plan, step 5): HMAC-SHA256 names for the extension's
+# liveness state. The version hpke already brings in.
+hmac = "=0.13.0"
 # `pqc` (approved 2026-12-06 for RFC 9980 manifest signers) is left off: in 0.21.1 it needs
 # ml-kem 0.2 on a kem 0.3 pre-release, which can't coexist with hpke's ml-kem 0.3 (kem 0.3.0).
 pgp = "=0.22.0"

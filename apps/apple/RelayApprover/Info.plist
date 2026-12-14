@@ -40,6 +40,12 @@
 			</array>
 		</dict>
 	</array>
+	<key>RelayAppKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>RelayKeychainGroup</key>
+	<string>$(RELAY_KEYCHAIN_GROUP)</string>
+	<key>RelayTokenClassID</key>
+	<string>$(RELAY_TOKEN_CLASS_ID)</string>
 	<key>NFCReaderUsageDescription</key>
 	<string>Talks to your YubiKey to run approved operations.</string>
 	<key>NSLocalNetworkUsageDescription</key>

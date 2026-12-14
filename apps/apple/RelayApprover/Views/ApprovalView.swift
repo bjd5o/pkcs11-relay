@@ -12,6 +12,15 @@ struct ApprovalView: View {
 
     var body: some View {
         Form {
+            if request.local {
+                Section {
+                    Label("An app on this device asks through the keychain.", systemImage: "app.badge")
+                        .accessibilityIdentifier("keychain-notice")
+                    Text("The keychain doesn't say which app is calling. Approve only what you just started yourself.")
+                } header: {
+                    Text("Calling app unknown")
+                }
+            }
             if let n = request.notice {
                 Section {
                     if n.firstOnDevice {
@@ -37,6 +46,21 @@ struct ApprovalView: View {
                 LabeledContent("Operation", value: request.operation)
                 LabeledContent("Mechanism", value: request.mechanism)
                 LabeledContent("Time left", value: "\(request.secondsLeft) s")
+            }
+            if let d = request.digest {
+                Section {
+                    VStack(alignment: .leading) {
+                        Text(digestTitle(d)).font(.caption).foregroundStyle(.secondary)
+                        Text(d.hex).font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("digest-hex")
+                    }
+                } header: {
+                    Text("Digest to sign")
+                } footer: {
+                    Text("The requester sent only this digest, so the content itself can't be shown. Compare it with a hash you computed yourself.")
+                        .accessibilityIdentifier("digest-notice")
+                }
             }
             Section("Content") {
                 LabeledContent("Length", value: "\(request.inputLen) bytes")
@@ -87,10 +111,7 @@ struct ApprovalView: View {
                 }
                 .accessibilityIdentifier("approve")
                 .disabled(pin.count < 6 || model.status?.pinFailed == true)
-                if model.status?.pinFailed == true {
-                    Text("The last PIN was rejected. Retry it from Status when you are sure.")
-                        .foregroundStyle(.red)
-                }
+                PinLatchNotice()
                 Button("Deny", role: .destructive) {
                     Task { await model.deny(request); dismiss() }
                 }
@@ -105,5 +126,10 @@ struct ApprovalView: View {
                 Button("Done") { pinFocused = false }
             }
         }
+    }
+
+    private func digestTitle(_ d: DigestInfoView) -> String {
+        guard let alg = d.algorithm else { return "Digest, algorithm unknown" }
+        return d.algorithmByLength ? "\(alg), going by its length" : alg
     }
 }

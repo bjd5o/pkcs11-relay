@@ -456,3 +456,39 @@ pub fn verify_for_relay(
     }
     Ok(resp)
 }
+
+/// How long after its `expires_at` a locally answered request may still be posted to the
+/// relay's log (wire-format §10, `POST /v1/audit/local`): the app's queue keeps a post that
+/// long.
+pub const LOCAL_AUDIT_MAX_LATE_SECS: u64 = 7 * 86_400;
+
+/// The relay's check of a pair an approver answered on the local route and posts for the
+/// audit log (wire-format §10, `POST /v1/audit/local`): the request as [`crate::request::
+/// verify_for_relay`] checks one, except that it may be up to [`LOCAL_AUDIT_MAX_LATE_SECS`]
+/// past `expires_at`, and the response as [`verify_for_relay`] checks one, against the key of
+/// the device posting it. Revocations and duplicates are the relay's to check.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_local_audit(
+    request: &[u8],
+    response: &[u8],
+    client_id: &str,
+    client_key: &crate::keys::PublicKey,
+    approved_keys: &[crate::keys::Fingerprint],
+    manifest: Option<&crate::manifest::Manifest>,
+    device_key: &crate::keys::PublicKey,
+    now: u64,
+    skew: u64,
+) -> Result<(SignedRequest, SignedResponse)> {
+    let req = crate::request::verify_for_relay_late(
+        request,
+        client_id,
+        client_key,
+        approved_keys,
+        manifest,
+        now,
+        skew,
+        LOCAL_AUDIT_MAX_LATE_SECS,
+    )?;
+    let resp = verify_for_relay(response, &req, device_key)?;
+    Ok((req, resp))
+}

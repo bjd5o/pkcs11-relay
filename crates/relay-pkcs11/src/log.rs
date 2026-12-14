@@ -72,3 +72,17 @@ pub fn info(msg: &str) {
 pub fn debug(msg: &str) {
     write(Level::Debug, "DEBUG", msg)
 }
+
+/// This logger as relay-client's [`relay_client::Log`]: the same lines, with the same tags.
+pub struct ProviderLog;
+
+impl relay_client::Log for ProviderLog {
+    fn log(&self, level: relay_client::Level, msg: &str) {
+        match level {
+            relay_client::Level::Error => error(msg),
+            relay_client::Level::Warn => warn(msg),
+            relay_client::Level::Info => info(msg),
+            relay_client::Level::Debug => debug(msg),
+        }
+    }
+}

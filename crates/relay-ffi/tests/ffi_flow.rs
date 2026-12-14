@@ -411,19 +411,30 @@ fn the_app_surface_end_to_end() {
         Outcome::Denied(Some(Reason::UserDenied))
     ));
 
-    // A wrong PIN: a signed error, then no card operation until the person retries.
+    // A wrong PIN: a signed error. Card operations go on while the card has more than one
+    // try left, and stop at the last one until the person allows it.
     let (req, reply) = submit(b"release v3");
     let id = app.poll(5).unwrap().requests[0].request_id.clone();
     let retries = nfc.card.lock().unwrap().pin_retries();
+    assert_eq!(retries, 3);
     let o = app.approve(id, nfc.clone(), b"000000".to_vec()).unwrap();
     assert!(!o.approved && o.card_error.is_some());
     assert!(matches!(
         result(&req, reply),
         Outcome::Error(Some(Reason::WrongPin))
     ));
-    assert!(app.status().pin_failed);
-    assert_eq!(nfc.card.lock().unwrap().pin_retries(), retries - 1);
+    assert!(!app.status().pin_failed);
+    assert_eq!(app.status().pin_tries_left, None);
+    let (_req, _reply) = submit(b"release v3b");
+    let id = app.poll(5).unwrap().requests[0].request_id.clone();
+    let o = app.approve(id, nfc.clone(), b"000000".to_vec()).unwrap();
+    assert!(!o.approved);
+    let st = app.status();
+    assert!(st.pin_failed);
+    assert_eq!(st.pin_tries_left, Some(1));
+    assert_eq!(nfc.card.lock().unwrap().pin_retries(), 1);
     app.clear_pin_failure();
+    assert!(!app.status().pin_failed);
 
     // Restart from saved state: still enrolled, the client's grant kept (accepted), and the
     // auth key still works.

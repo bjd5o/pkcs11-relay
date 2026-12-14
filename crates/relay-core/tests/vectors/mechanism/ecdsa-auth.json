@@ -1,0 +1,10 @@
+{
+  "accepts_digest": false,
+  "algorithm": "p256",
+  "description": "CKM_ECDSA on an auth key needs no flag",
+  "expect": "ok",
+  "input": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "mechanism": "CKM_ECDSA",
+  "op": "sign",
+  "role": "auth"
+}

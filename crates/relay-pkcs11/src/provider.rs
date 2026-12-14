@@ -6,20 +6,37 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use cryptoki_sys::*;
-use relay_core::request::{RequestContext, UnsignedRequest};
-use relay_core::seal::ReplyKey;
+use relay_core::request::RequestContext;
 use relay_core::{
-    verify_response, Algorithm, Error, Manifest, ManifestKey, ManifestSigner, Mechanism, Op,
-    Outcome, Role,
+    Algorithm, Error, Fingerprint, Manifest, ManifestKey, ManifestSigner, Mechanism, Op, Role,
 };
 use zeroize::Zeroizing;
 
-use crate::client::{now, RelayClient};
+use relay_client::discovery::{ClientConfig, Discovery, SlotView};
+use relay_client::relay::RelayClient;
+
+use crate::config::host_name;
 use crate::config::Config;
-use crate::discovery::{host_name, Discovery, SlotView};
 use crate::log;
 
 pub type Rv = CK_RV;
+
+/// Seconds since the Unix epoch. The provider reads the clock; relay-client is handed it.
+pub fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// The system clock, for relay-client.
+pub struct SystemClock;
+
+impl relay_client::Clock for SystemClock {
+    fn now(&self) -> u64 {
+        now()
+    }
+}
 
 /// Map a core error to its PKCS#11 return code (Failure handling table).
 pub fn rv(e: &Error) -> Rv {
@@ -207,9 +224,12 @@ pub struct Session {
 
 pub struct Provider {
     pub cfg: Config,
+    client_cfg: ClientConfig,
     signer: ManifestSigner,
     relay: RelayClient,
     discovery: Mutex<Discovery>,
+    /// Stable object handles for the life of the process: (fingerprint, is_public) -> handle.
+    handles: Mutex<HashMap<(Fingerprint, bool), CK_OBJECT_HANDLE>>,
     pub sessions: Mutex<HashMap<CK_SESSION_HANDLE, Session>>,
     next_session: AtomicU64,
     /// Session-object handles live above token-object handles.
@@ -226,13 +246,27 @@ impl Provider {
             Some(p) => Some(std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?),
             None => None,
         };
-        let relay = RelayClient::new(&cfg.relay_url, ca.as_deref(), key)?;
-        let discovery = Mutex::new(Discovery::load(&cfg, &signer));
+        let relay = RelayClient::new(
+            &cfg.relay_url,
+            ca.as_deref(),
+            key,
+            std::sync::Arc::new(SystemClock),
+            std::sync::Arc::new(log::ProviderLog),
+        )?;
+        let client_cfg = cfg.client_config();
+        let discovery = Mutex::new(Discovery::load(
+            &client_cfg,
+            &signer,
+            now(),
+            &log::ProviderLog,
+        ));
         Ok(Provider {
             cfg,
+            client_cfg,
             signer,
             relay,
             discovery,
+            handles: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             next_session: AtomicU64::new(1),
             next_object: AtomicU64::new(1 << 31),
@@ -248,7 +282,8 @@ impl Provider {
     }
 
     pub fn slots(&self) -> Vec<SlotView> {
-        self.disc().slots(&self.cfg, &self.signer, &self.relay)
+        self.disc()
+            .slots(&self.client_cfg, &self.signer, &self.relay, now())
     }
 
     /// Objects in a slot (private and public per key), with stable handles.
@@ -257,12 +292,17 @@ impl Provider {
         let Some(s) = slots.get(slot as usize) else {
             return Vec::new();
         };
-        let mut d = self.disc();
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
         s.keys
             .iter()
             .flat_map(|k| {
                 [false, true].map(|public| Object {
-                    handle: d.handle(&k.fingerprint, public),
+                    handle: {
+                        let next = handles.len() as CK_OBJECT_HANDLE + 1;
+                        *handles
+                            .entry((k.fingerprint.clone(), public))
+                            .or_insert(next)
+                    },
                     public,
                     key: k.clone(),
                 })
@@ -301,8 +341,8 @@ impl Provider {
         self.disc().manifest().cloned()
     }
 
-    /// One operation end to end: build and sign the request (core checks role, mechanism
-    /// and length first), submit, wait until our deadline, verify, open.
+    /// One operation end to end through relay-client: build and sign the request (core checks
+    /// role, mechanism and length first), submit, wait until our deadline, verify, open.
     pub fn run(
         &self,
         op: Op,
@@ -311,9 +351,6 @@ impl Provider {
         input: Vec<u8>,
     ) -> Result<Zeroizing<Vec<u8>>, Rv> {
         let manifest = self.manifest_snapshot().ok_or(CKR_DEVICE_ERROR)?;
-        let t = now();
-        let deadline = t + self.cfg.timeout_secs;
-        let reply = ReplyKey::generate();
         let consumer = std::env::current_exe()
             .ok()
             .and_then(|p| {
@@ -326,124 +363,25 @@ impl Provider {
             purpose: self.cfg.purpose.chars().take(255).collect(),
             consumer,
         };
-        let u = UnsignedRequest::new(
+        relay_client::operation::run(
+            &self.relay,
+            &manifest,
             &self.cfg.client_id,
             key,
             op,
             mechanism,
             input,
             ctx,
-            reply.public_bytes(),
-            t,
-            deadline,
+            self.cfg.timeout_secs,
+            self.cfg.skew_secs,
         )
-        .map_err(|e| rv(&e))?;
-        let req = u.clone().with_signature(
-            relay_core::signing::sign_checked(self.relay.key(), &u.to_be_signed()).map_err(
-                |e| {
-                    log::error(&format!("signing the request: {e}"));
-                    relay_core::error::ckr::DEVICE_ERROR as Rv
-                },
-            )?,
-        );
-        let id = hex::encode(req.fields.req_id);
-        log::info(&format!(
-            "request {id}: {} with {} on {}",
-            op.as_str(),
-            req.fields.mechanism.name(),
-            key.label
-        ));
-        match self.relay.post_cbor("/v1/requests", req.bytes()) {
-            Ok(r) if r.status == 202 => {}
-            Ok(r) => {
-                log::warn(&format!(
-                    "request {id} refused by the relay: HTTP {} {}",
-                    r.status,
-                    r.error_kind()
-                ));
-                return Err(CKR_DEVICE_ERROR);
-            }
-            Err(e) => {
-                // Failure handling: relay unreachable for a request fails immediately.
-                log::warn(&format!("relay unreachable for request {id}: {e}"));
-                return Err(CKR_DEVICE_ERROR);
-            }
-        }
-        loop {
-            let t = now();
-            if t >= deadline {
-                log::warn(&format!("request {id}: no answer before expires_at"));
-                return Err(CKR_FUNCTION_CANCELED);
-            }
-            let wait = (deadline - t).min(25);
-            let r = match self
-                .relay
-                .get(&format!("/v1/requests/{id}/result?wait={wait}"))
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    log::warn(&format!("request {id}: polling failed ({e}); retrying"));
-                    std::thread::sleep(std::time::Duration::from_secs(1));
-                    continue;
-                }
-            };
-            match r.status {
-                200 => {
-                    return match verify_response(
-                        &r.body,
-                        req.bytes(),
-                        &manifest,
-                        now(),
-                        self.cfg.skew_secs,
-                        reply,
-                    ) {
-                        Ok(Outcome::Approved(result)) => {
-                            log::info(&format!("request {id}: approved"));
-                            Ok(result)
-                        }
-                        Ok(o @ Outcome::Denied(reason)) => {
-                            log::warn(&format!(
-                                "request {id}: denied ({:?})",
-                                reason.map(|r| r.as_str())
-                            ));
-                            Err(o.ckr() as Rv)
-                        }
-                        Ok(o @ Outcome::Error(reason)) => {
-                            log::warn(&format!(
-                                "request {id}: approver reported an error ({:?})",
-                                reason.map(|r| r.as_str())
-                            ));
-                            Err(o.ckr() as Rv)
-                        }
-                        Err(e) => {
-                            if e.is_tampering() {
-                                log::error(&format!(
-                                    "request {id}: RESPONSE REJECTED, POSSIBLE TAMPERING: {e}"
-                                ));
-                            } else {
-                                log::warn(&format!("request {id}: response rejected: {e}"));
-                            }
-                            Err(rv(&e))
-                        }
-                    };
-                }
-                204 => continue,
-                404 => {
-                    log::warn(&format!("request {id}: expired at the relay"));
-                    return Err(CKR_FUNCTION_CANCELED);
-                }
-                s => {
-                    log::warn(&format!("request {id}: HTTP {s} {}", r.error_kind()));
-                    return Err(CKR_DEVICE_ERROR);
-                }
-            }
-        }
+        .map_err(|e| e.ckr() as Rv)
     }
 }
 
 /// The mechanisms a key supports (wire-format §3), as PKCS#11 types.
 pub fn mechanisms_for(k: &ManifestKey) -> Vec<CK_MECHANISM_TYPE> {
-    let mut m: Vec<CK_MECHANISM_TYPE> = Mechanism::allowed_for(k.role, k.algorithm)
+    let mut m: Vec<CK_MECHANISM_TYPE> = Mechanism::allowed_for(k.key_use())
         .iter()
         .map(|m| *m as CK_MECHANISM_TYPE)
         .collect();

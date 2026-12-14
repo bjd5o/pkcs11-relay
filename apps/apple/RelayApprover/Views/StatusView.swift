@@ -59,8 +59,13 @@ struct StatusView: View {
                     }
                     if s.pinFailed {
                         Section {
-                            Text("A PIN was rejected. No further attempt is made until you choose to retry; the YubiKey blocks after 3 wrong PINs.")
-                            Button("I have the right PIN: allow one more try") { model.retryPin() }
+                            Text(pinLatchText(s.pinTriesLeft ?? 0))
+                            if (s.pinTriesLeft ?? 0) > 0 {
+                                Button("I have the right PIN: allow the last try") { model.retryPin() }
+                                    .accessibilityIdentifier("allow-pin-try")
+                            } else {
+                                Button("I have unblocked the PIN") { model.retryPin() }
+                            }
                         }
                     }
                     Section("Keys on this YubiKey") {
@@ -76,6 +81,7 @@ struct StatusView: View {
                         Text("Paired clients and the other approvers are on the Clients tab.")
                             .foregroundStyle(.secondary)
                     }
+                    KeychainSection()
                 }
                 Section {
                     Button("Start over", role: .destructive) { model.reset() }
@@ -95,5 +101,26 @@ struct StatusView: View {
 
     private func date(_ secs: UInt64) -> String {
         Date(timeIntervalSince1970: TimeInterval(secs)).formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
+/// Why card operations stopped after a wrong PIN, and what to do: `retries` is what the
+/// YubiKey had left (0: the PIN is blocked).
+func pinLatchText(_ retries: UInt8) -> String {
+    if retries == 0 {
+        return "The YubiKey's PIN is blocked. Unblock it with the PUK (for example in Yubico Authenticator); this app never does. Then confirm it on Status."
+    }
+    return "A wrong PIN left the YubiKey \(retries) \(retries == 1 ? "try" : "tries"). Nothing is tried until you allow it on Status; another wrong PIN blocks it."
+}
+
+/// Shown next to a PIN field while card operations are stopped.
+struct PinLatchNotice: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        if let s = model.status, s.pinFailed {
+            Text(pinLatchText(s.pinTriesLeft ?? 0))
+                .foregroundStyle(.red)
+        }
     }
 }

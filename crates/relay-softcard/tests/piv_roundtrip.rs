@@ -38,6 +38,8 @@ fn fixture() -> Fixture {
             id: vec![i as u8 + 1],
             token: "softcard".into(),
             public_key: card.generate(slot(*s), *alg),
+            certificates: Vec::new(),
+            accepts_digest: false,
             hardware_attestation: None,
         })
         .collect();
@@ -289,6 +291,8 @@ fn p384_signatures_pass_check_5() {
             id: vec![1],
             token: "t".into(),
             public_key: sign,
+            certificates: Vec::new(),
+            accepts_digest: false,
             hardware_attestation: None,
         },
         DraftKey {
@@ -297,6 +301,8 @@ fn p384_signatures_pass_check_5() {
             id: vec![2],
             token: "t".into(),
             public_key: auth,
+            certificates: Vec::new(),
+            accepts_digest: false,
             hardware_attestation: None,
         },
     ];
@@ -351,6 +357,8 @@ fn ed25519_signatures_pass_check_5() {
             id: vec![1],
             token: "t".into(),
             public_key: sign,
+            certificates: Vec::new(),
+            accepts_digest: false,
             hardware_attestation: None,
         },
         DraftKey {
@@ -359,6 +367,8 @@ fn ed25519_signatures_pass_check_5() {
             id: vec![2],
             token: "t".into(),
             public_key: auth,
+            certificates: Vec::new(),
+            accepts_digest: false,
             hardware_attestation: None,
         },
     ];

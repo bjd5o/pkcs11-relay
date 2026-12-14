@@ -70,6 +70,8 @@ impl Fx {
                     id: vec![1],
                     token: "ops".into(),
                     public_key: p256(),
+                    certificates: Vec::new(),
+                    accepts_digest: false,
                     hardware_attestation: None,
                 },
                 DraftKey {
@@ -78,6 +80,8 @@ impl Fx {
                     id: vec![0x85],
                     token: "card-a".into(),
                     public_key: attest,
+                    certificates: Vec::new(),
+                    accepts_digest: false,
                     hardware_attestation: hw,
                 },
             ],

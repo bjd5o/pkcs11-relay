@@ -3193,10 +3193,27 @@ version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "hex",
+ "p256 0.14.0",
+ "relay-client",
  "relay-core",
  "relay-softcard",
  "serde_json",
  "thiserror",
+ "ureq",
+ "zeroize",
+]
+
+[[package]]
+name = "relay-client"
+version = "0.7.0"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "p256 0.14.0",
+ "p384 0.14.0",
+ "relay-core",
+ "serde",
+ "serde_json",
  "ureq",
  "zeroize",
 ]
@@ -3213,6 +3230,7 @@ dependencies = [
  "ed25519-dalek 3.0.0",
  "getrandom 0.4.4",
  "hex",
+ "hmac 0.13.0",
  "hpke",
  "ml-dsa",
  "p256 0.14.0",
@@ -3242,7 +3260,9 @@ version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "hex",
+ "p256 0.14.0",
  "relay-approver",
+ "relay-client",
  "relay-core",
  "relay-server",
  "relay-softcard",
@@ -3277,6 +3297,7 @@ dependencies = [
  "p256 0.14.0",
  "p384 0.14.0",
  "rand_core 0.10.1",
+ "relay-client",
  "relay-core",
  "relay-server",
  "relay-softcard",

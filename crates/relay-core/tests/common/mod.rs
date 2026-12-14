@@ -68,6 +68,8 @@ fn draft(fx_keys: &[(Role, &str, u8, PublicKey)], version: u64) -> ManifestDraft
                 id: vec![*id],
                 token: TOKEN.into(),
                 public_key: pk.clone(),
+                certificates: Vec::new(),
+                accepts_digest: false,
                 hardware_attestation: None,
             })
             .collect(),

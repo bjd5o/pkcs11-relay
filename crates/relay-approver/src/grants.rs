@@ -108,6 +108,24 @@ impl GrantStore {
             .map(|g| self.entry(g))
     }
 
+    /// Whether a revocation this device holds cancels every grant it holds for `fp`.
+    pub fn revoked(&self, fp: &Fingerprint) -> bool {
+        !self.grants.contains_key(fp)
+            && self
+                .revocations
+                .iter()
+                .any(|r| r.client_fingerprint() == fp)
+    }
+
+    /// Whether `request` was signed by a client key this device holds a revocation for, with
+    /// no newer grant: a revoked client's request (its grant is gone, the revocation stays).
+    pub fn revoked_signer(&self, request: &[u8]) -> bool {
+        self.revocations.iter().any(|r| {
+            !self.grants.contains_key(r.client_fingerprint())
+                && relay_core::request::signed_by(request, &r.fields.client_key)
+        })
+    }
+
     pub fn by_key(&self, fp: &Fingerprint) -> Option<Entry> {
         self.grants.get(fp).map(|g| self.entry(g))
     }
