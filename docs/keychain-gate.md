@@ -154,7 +154,7 @@ Pass: the row holds `request_sha256` and `response_sha256` and no request or res
 2. Leave the notification alone. Kill KeychainCaller in the app switcher.
 3. Wait 10 s, then open the request in Relay Approver and try to approve.
 
-Pass: the approval is refused before any NFC prompt ("the app that asked has stopped waiting; nothing was done"), and no card operation happens.
+Expected (since 2026-12-14): the request stays listed and can be approved; its result is dropped, since nobody is waiting for it. iOS doesn't end the token session when the caller dies, and the extension can't see its caller, so this is a documented limitation, not a failure (decisions, 2026-12-14). Liveness covers the extension only. A stopped extension is tested in `crates/relay-approver/tests/local_route.rs`: the approval is refused before the card session ("the app that asked has stopped waiting; nothing was done"), and no card operation happens.
 
 Record whether the extension kept waiting after the caller died (the request still listed) or stopped (gone within 5 s).
 
