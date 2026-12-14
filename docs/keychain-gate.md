@@ -6,11 +6,11 @@ Result for each check: pass, fail, or a note when the plan asks only to record w
 
 ## Setup
 
-Paths are relative to the main checkout; `gate-m5/` is git-ignored.
+Run the commands from a checkout of `claude/ctk-extension` (this worktree), so `target/debug` holds this branch's relay. The gate files live in the main checkout, where `gate-m5/` is git-ignored; set `G=/Users/bjd/Projects/pkcs11-relay/gate-m5/ctk` in each shell first.
 
 - **Relay:** `gate-m5/ctk/`, prepared 2026-12-13. It copies the PQ gate relay (`gate-m5/pq/`) with these changes:
   - the same throwaway P-384 manifest signer and relay CA;
-  - a new relay certificate for 10.0.0.172 (the Mac's address now), 192.168.4.72, 127.0.0.1 and localhost, valid 30 days;
+  - a new relay certificate for 10.0.0.172, 192.168.4.72 (the Mac's address on 2026-12-14), 127.0.0.1 and localhost, valid 30 days;
   - an empty database;
   - the manifest re-signed as version 6: attest keys for both cards; `hw-auth` (auth, P-256), `hw-sign` (sign, P-256) and `hw-unseal` (encrypt, RSA-2048) on both. No certificates, no `accepts_digest`.
 - **Cards:** the 5C NFC (serial 24955303) for the iPhone over NFC and the iPad over USB-C. The 5C nano (35200622) isn't needed.
@@ -31,7 +31,7 @@ In Xcode, run **RelayApprover** (Debug; it embeds `RelayKeychain`) on the iPhone
 
 ```sh
 cargo build -p relay-server -p relayctl
-target/debug/relay-server --config gate-m5/ctk/relay.toml 2>&1 | tee gate-m5/ctk/relay.log
+target/debug/relay-server --config $G/relay.toml 2>&1 | tee $G/relay.log
 ```
 
 macOS asks whether `relay-server` may accept incoming connections: **Allow**, or the phone and iPad can't reach it (seen 2026-12-13; until then only localhost works).
@@ -42,12 +42,12 @@ One per device, each valid for 15 minutes:
 
 ```sh
 for d in iphone-ctk ipad-ctk; do
-  target/debug/relayctl app-link --relay-url https://10.0.0.172:8443 \
-    --relay-ca gate-m5/ctk/relay-ca.pem --pgp-secret gate-m5/ctk/secrets/signer-secret.asc \
-    --device-id $d --valid-for 15m --svg gate-m5/ctk/$d-link.svg
+  target/debug/relayctl app-link --relay-url https://192.168.4.72:8443 \
+    --relay-ca $G/relay-ca.pem --pgp-secret $G/secrets/signer-secret.asc \
+    --device-id $d --valid-for 15m --svg $G/$d-link.svg
 done
 target/debug/relayctl app-link --relay-url https://localhost:8443 \
-  --relay-ca gate-m5/ctk/relay-ca.pem --pgp-secret gate-m5/ctk/secrets/signer-secret.asc \
+  --relay-ca $G/relay-ca.pem --pgp-secret $G/secrets/signer-secret.asc \
   --device-id mac-ctk --valid-for 15m
 ```
 
@@ -85,7 +85,7 @@ Record: any prompt, and whether each count is right.
 Then check the relay logged it in full:
 
 ```sh
-target/debug/relay-server --config gate-m5/ctk/relay.toml admin audit export | grep local_response | tail -1
+target/debug/relay-server --config $G/relay.toml admin audit export | grep local_response | tail -1
 ```
 
 Pass: one `local_response` row for `iphone-ctk-keychain` with the request and the response.
@@ -99,7 +99,7 @@ Record:
 A throwaway `sshd`, run as Brian on loopback port 2222. It was tested with an ordinary key on 2026-12-13.
 
 ```sh
-D=$PWD/gate-m5/ctk/ssh; mkdir -p "$D" && cd "$D"
+D=$G/ssh; mkdir -p "$D" && cd "$D"
 ssh-keygen -w /usr/lib/ssh-keychain.dylib -K          # empty PIN; writes id_ecdsa_sk_rk* files
 ls id_ecdsa_sk_rk*.pub                                # hw-auth, as sk-ecdsa-sha2-nistp256@openssh.com
 ssh-keygen -q -t ed25519 -N '' -f host_key
@@ -143,7 +143,7 @@ Record:
 Then check the log:
 
 ```sh
-target/debug/relay-server --config gate-m5/ctk/relay.toml admin audit export | grep local_response | tail -1
+target/debug/relay-server --config $G/relay.toml admin audit export | grep local_response | tail -1
 ```
 
 Pass: the row holds `request_sha256` and `response_sha256` and no request or response bytes.
@@ -178,6 +178,6 @@ Record whether the extension kept waiting after the caller died (the request sti
 
 ## After the gate
 
-- Copy the relay log and the audit export to `gate-m5/ctk/`.
+- Copy the relay log and the audit export to `/Users/bjd/Projects/pkcs11-relay/gate-m5/ctk/`.
 - Turn the keychain off on each device.
 - Results go into `docs/progress.md`, and anything surprising into `docs/decisions.md`.
