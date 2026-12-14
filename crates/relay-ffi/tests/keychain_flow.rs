@@ -17,9 +17,9 @@ use relay_core::piv::CardTransport;
 use relay_core::signing::SoftwareKey;
 use relay_core::store::{Backend, Liveness, MemoryBackend, MemoryLiveness};
 use relay_ffi::{
-    setup_from_link, Approver, ApproverConfig, CardChannel, DeviceKey, KeychainAlg, KeychainError,
-    KeychainEvents, KeychainExtension, KeychainLog, LivenessState, PlatformError, RelayError,
-    SavedState, SetupOverrides, SharedItems,
+    setup_from_link, Approver, ApproverConfig, CardChannel, DeviceKey, KeychainAlg, KeychainCancel,
+    KeychainError, KeychainEvents, KeychainExtension, KeychainLog, LivenessState, PlatformError,
+    RelayError, SavedState, SetupOverrides, SharedItems,
 };
 use relay_softcard::SoftCard;
 use relay_test_approver::relay::now;
@@ -204,7 +204,7 @@ type Run = std::thread::JoinHandle<Result<Vec<u8>, KeychainError>>;
 
 fn run(ext: &Arc<KeychainExtension>, object_id: &str, alg: KeychainAlg, data: &[u8]) -> Run {
     let (ext, id, data) = (ext.clone(), object_id.to_string(), data.to_vec());
-    std::thread::spawn(move || ext.run(id, alg, data))
+    std::thread::spawn(move || ext.run(id, alg, data, KeychainCancel::new()))
 }
 
 #[test]
@@ -458,7 +458,8 @@ fn the_keychain_extension_end_to_end() {
         ext.run(
             fp("attest"),
             KeychainAlg::EcdsaSignatureDigestX962,
-            vec![0; 32]
+            vec![0; 32],
+            KeychainCancel::new()
         ),
         Err(KeychainError::Unsupported)
     ));
@@ -466,7 +467,8 @@ fn the_keychain_extension_end_to_end() {
         ext.run(
             fp("sign-ec"),
             KeychainAlg::EcdsaSignatureDigestX962,
-            vec![0; 32]
+            vec![0; 32],
+            KeychainCancel::new()
         ),
         Err(KeychainError::Unsupported)
     ));
@@ -474,7 +476,8 @@ fn the_keychain_extension_end_to_end() {
         ext.run(
             fp("auth-rsa"),
             KeychainAlg::RsaSignatureDigestPkcs1v15Sha256,
-            vec![0; 20]
+            vec![0; 20],
+            KeychainCancel::new()
         ),
         Err(KeychainError::BadInput)
     ));
@@ -619,11 +622,41 @@ fn the_keychain_extension_end_to_end() {
         short.run(
             fp("sign-ec"),
             KeychainAlg::EcdsaSignatureMessageX962Sha256,
-            b"late".to_vec()
+            b"late".to_vec(),
+            KeychainCancel::new()
         ),
         Err(KeychainError::Canceled)
     ));
     assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(relay_core::store::records(&me.store.0).unwrap().is_empty());
+
+    // The caller's token session ends while it waits: the request is withdrawn at once.
+    let gone = KeychainCancel::new();
+    let waiting = {
+        let (ext, gone, key) = (short.clone(), gone.clone(), fp("sign-ec"));
+        std::thread::spawn(move || {
+            ext.run(
+                key,
+                KeychainAlg::EcdsaSignatureMessageX962Sha256,
+                b"gone".to_vec(),
+                gone,
+            )
+        })
+    };
+    let started = Instant::now();
+    while relay_core::store::records(&me.store.0).unwrap().is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(10), "never asked");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    gone.cancel();
+    assert!(matches!(
+        waiting.join().unwrap(),
+        Err(KeychainError::Canceled)
+    ));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "well before the request's expiry"
+    );
     assert!(relay_core::store::records(&me.store.0).unwrap().is_empty());
 
     // The Mac: not enrolled, so its extension takes the relay route, and the phone approves.

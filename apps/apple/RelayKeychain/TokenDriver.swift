@@ -24,7 +24,18 @@ final class Token: TKToken, TKTokenDelegate {
     private var ext: KeychainExtension?
 
     func createSession(_ token: TKToken) throws -> TKTokenSession {
-        TokenSession(token: self)
+        let s = TokenSession(token: self)
+        log.notice("session \(s.number, privacy: .public) created")
+        return s
+    }
+
+    /// CryptoTokenKit ends a session, as when its caller has gone. A local request the session
+    /// is still waiting on is withdrawn, so the app runs nothing for it (device gate, check 4).
+    /// Logged so the device gate shows whether, and when, iOS calls this.
+    func token(_ token: TKToken, terminateSession session: TKTokenSession) {
+        guard let s = session as? TokenSession else { return }
+        log.notice("session \(s.number, privacy: .public) terminated; ending its wait")
+        s.cancel.cancel()
     }
 
     func keychainExtension() throws -> KeychainExtension {
@@ -47,6 +58,22 @@ final class Token: TKToken, TKTokenDelegate {
 
 final class TokenSession: TKTokenSession, TKTokenSessionDelegate {
     private var relayToken: Token? { token as? Token }
+    /// Set when CryptoTokenKit ends this session; every operation run through it watches it.
+    let cancel = KeychainCancel()
+    /// For the log only.
+    let number = TokenSession.counter.next()
+
+    private static let counter = Counter()
+    final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        func next() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            n += 1
+            return n
+        }
+    }
 
     func tokenSession(
         _ session: TKTokenSession, supports operation: TKTokenOperation, keyObjectID: Any,
@@ -96,8 +123,10 @@ final class TokenSession: TKTokenSession, TKTokenSessionDelegate {
         guard let ext = try relayToken?.keychainExtension() else {
             throw TKError(.communicationError)
         }
+        log.notice("session \(self.number, privacy: .public): operation started")
+        defer { log.notice("session \(self.number, privacy: .public): operation ended") }
         do {
-            return try ext.run(objectId: id, alg: alg, data: data)
+            return try ext.run(objectId: id, alg: alg, data: data, cancel: cancel)
         } catch let e as KeychainError {
             // docs/cryptotokenkit.md, "Errors".
             switch e {

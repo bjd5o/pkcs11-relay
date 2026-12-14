@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use relay_approver::{
     local, ApproverError, Checked, Engine, EngineConfig, PairingView, PendingRequest,
 };
-use relay_client::local::{Events, LocalClient, LocalConfig, RunResult};
+use relay_client::local::{Cancel, Events, LocalClient, LocalConfig, RunResult};
 use relay_client::operation::RunError;
 use relay_client::{Clock, Level, Log};
 use relay_core::manifest::{DraftKey, ManifestDraft};
@@ -191,14 +191,28 @@ impl Fx {
         mech: Mechanism,
         input: &[u8],
     ) -> JoinHandle<RunResult> {
-        let (ext, manifest, key, input) = (
+        self.call_until(ext, label, op, mech, input, &Cancel::new())
+    }
+
+    /// [`Self::call`] from a token session that `cancel` ends.
+    fn call_until(
+        &self,
+        ext: &Arc<LocalClient>,
+        label: &str,
+        op: Op,
+        mech: Mechanism,
+        input: &[u8],
+        cancel: &Cancel,
+    ) -> JoinHandle<RunResult> {
+        let (ext, manifest, key, input, cancel) = (
             ext.clone(),
             self.manifest.clone(),
             self.key(label),
             input.to_vec(),
+            cancel.clone(),
         );
         std::thread::spawn(move || {
-            ext.run(
+            ext.run_until(
                 &manifest,
                 &key,
                 op,
@@ -209,8 +223,22 @@ impl Fx {
                     purpose: "Keychain on phone".into(),
                     consumer: "keychain".into(),
                 },
+                &cancel,
             )
         })
+    }
+
+    fn sign_until(&self, ext: &Arc<LocalClient>, msg: &[u8], c: &Cancel) -> JoinHandle<RunResult> {
+        self.call_until(ext, "sign", Op::Sign, Mechanism::EcdsaSha256, msg, c)
+    }
+
+    /// Wait until the store and the liveness names are empty.
+    fn withdrawn(&self) {
+        let start = Instant::now();
+        while !self.store.list().unwrap().is_empty() || !self.liveness.names().is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(10), "never withdrawn");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn sign(&self, ext: &Arc<LocalClient>, msg: &[u8]) -> JoinHandle<RunResult> {
@@ -422,6 +450,74 @@ fn a_killed_extensions_request_is_never_run() {
         .unwrap();
     waiters.release(w.req_id);
     f.store_is_empty();
+}
+
+#[test]
+fn a_caller_gone_while_listed_is_withdrawn() {
+    // Device gate check 4: the extension outlives its caller, so its liveness stays fresh;
+    // the end of the caller's token session withdraws the request instead.
+    let f = fixture();
+    let ext = f.extension();
+    let sessions = f.card.sessions;
+    let gone = Cancel::new();
+    let call = f.sign_until(&ext, b"m", &gone);
+    f.listed(1);
+    gone.cancel();
+    assert!(matches!(call.join().unwrap(), Err(RunError::Canceled)));
+    f.withdrawn();
+    assert!(local::pending(&*f.store, &f.waiters(), f.now())
+        .unwrap()
+        .is_empty());
+    assert_eq!(f.card.sessions, sessions, "the card was never used");
+}
+
+#[test]
+fn a_caller_gone_while_on_screen_is_refused_before_the_card() {
+    let mut f = fixture();
+    let ext = f.extension();
+    let gone = Cancel::new();
+    let call = f.sign_until(&ext, b"m", &gone);
+    let p = f.shown();
+    gone.cancel();
+    assert!(matches!(call.join().unwrap(), Err(RunError::Canceled)));
+    let sessions = f.card.sessions;
+    let e = f.approve(&p).unwrap_err();
+    assert!(matches!(e, ApproverError::Abandoned), "{e}");
+    assert_eq!(f.card.sessions, sessions, "the card was never used");
+    f.store_is_empty();
+}
+
+#[test]
+fn a_repeat_keeps_the_request_while_any_caller_waits() {
+    let mut f = fixture();
+    let ext = f.extension();
+    let (first_gone, second_gone) = (Cancel::new(), Cancel::new());
+    let first = f.sign_until(&ext, b"tag v2", &first_gone);
+    f.listed(1);
+    let second = f.sign_until(&ext, b"tag v2", &second_gone);
+    std::thread::sleep(Duration::from_millis(50));
+    // The first caller goes; the second still waits on the same request.
+    first_gone.cancel();
+    std::thread::sleep(Duration::from_millis(50));
+    let p = f.shown();
+    assert!(f.approve(&p).unwrap().approved);
+    f.verify_sig(b"tag v2", &second.join().unwrap().unwrap());
+    assert!(matches!(first.join().unwrap(), Err(RunError::Canceled)));
+    assert_eq!(f.created.0.load(Ordering::SeqCst), 1);
+
+    // A repeat whose caller goes stops waiting at once; the first call's request stays until
+    // its own caller goes too.
+    let (a_gone, b_gone) = (Cancel::new(), Cancel::new());
+    let a = f.sign_until(&ext, b"tag v3", &a_gone);
+    f.listed(1);
+    let b = f.sign_until(&ext, b"tag v3", &b_gone);
+    std::thread::sleep(Duration::from_millis(50));
+    b_gone.cancel();
+    assert!(matches!(b.join().unwrap(), Err(RunError::Canceled)));
+    assert_eq!(f.listed(1).len(), 1, "still waiting for the first caller");
+    a_gone.cancel();
+    assert!(matches!(a.join().unwrap(), Err(RunError::Canceled)));
+    f.withdrawn();
 }
 
 #[test]

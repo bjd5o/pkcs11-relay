@@ -12,6 +12,7 @@
 //! are never kept. A restarted process knows none of this and simply asks again.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -65,10 +66,41 @@ pub trait Events: Send + Sync {
     fn request_created(&self, req_id: &str, key_label: &str);
 }
 
+/// Set when the caller of an operation has gone: on Apple platforms, when CryptoTokenKit ends
+/// the token session the call came through. Liveness alone can't tell, because the extension
+/// outlives its caller, still blocked in the call (keychain device gate, check 4).
+#[derive(Debug, Clone, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+    pub fn is_canceled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// One operation in this process, shared by the call that runs it and any repeats that wait.
 struct Shared {
     done: Mutex<Option<RunResult>>,
     cv: Condvar,
+    /// Every call waiting on it, the first included. The request is withdrawn only once all of
+    /// them are canceled.
+    callers: Mutex<Vec<Cancel>>,
+}
+
+impl Shared {
+    fn abandoned(&self) -> bool {
+        self.callers
+            .lock()
+            .expect("lock")
+            .iter()
+            .all(Cancel::is_canceled)
+    }
 }
 
 enum Entry {
@@ -134,6 +166,26 @@ impl LocalClient {
         input: Vec<u8>,
         ctx: RequestContext,
     ) -> RunResult {
+        self.run_until(manifest, key, op, mechanism, input, ctx, &Cancel::new())
+    }
+
+    /// [`Self::run`], given up once `cancel` is set: this call stops waiting at once, and the
+    /// request is withdrawn (removed from the store, its liveness released, so the app runs
+    /// nothing for it) once every call waiting on it is canceled.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_until(
+        &self,
+        manifest: &Manifest,
+        key: &ManifestKey,
+        op: Op,
+        mechanism: Mechanism,
+        input: Vec<u8>,
+        ctx: RequestContext,
+        cancel: &Cancel,
+    ) -> RunResult {
+        if cancel.is_canceled() {
+            return Err(RunError::Canceled);
+        }
         let id = operation_key(&key.fingerprint, &mechanism, &input);
         let now = self.clock.now();
         let shared = {
@@ -151,19 +203,21 @@ impl LocalClient {
                 Some(Entry::Pending(s)) => {
                     let s = s.clone();
                     drop(ops);
-                    return self.join(&s, now + self.cfg.timeout_secs);
+                    s.callers.lock().expect("lock").push(cancel.clone());
+                    return self.join(&s, now + self.cfg.timeout_secs, cancel);
                 }
                 None => {
                     let s = Arc::new(Shared {
                         done: Mutex::new(None),
                         cv: Condvar::new(),
+                        callers: Mutex::new(vec![cancel.clone()]),
                     });
                     ops.insert(id, Entry::Pending(s.clone()));
                     s
                 }
             }
         };
-        let (result, expires_at) = self.ask(manifest, key, op, mechanism, input, ctx);
+        let (result, expires_at) = self.ask(manifest, key, op, mechanism, input, ctx, &shared);
         let keep_until = match &result {
             Ok(_) if op == Op::Sign => Some(self.clock.now() + self.cfg.signature_repeat_secs),
             Err(RunError::Refused(Outcome::Denied(_))) => expires_at,
@@ -189,17 +243,21 @@ impl LocalClient {
         // Hand the result to the repeats already waiting; it goes when the last one drops it.
         *shared.done.lock().expect("lock") = Some(result.clone());
         shared.cv.notify_all();
+        if cancel.is_canceled() {
+            // Its caller has gone; a repeat still waiting has its own copy.
+            return Err(RunError::Canceled);
+        }
         result
     }
 
-    /// Wait for another call's result, until `deadline`.
-    fn join(&self, s: &Shared, deadline: u64) -> RunResult {
+    /// Wait for another call's result, until `deadline` or `cancel`.
+    fn join(&self, s: &Shared, deadline: u64, cancel: &Cancel) -> RunResult {
         let mut done = s.done.lock().expect("lock");
         loop {
             if let Some(r) = done.as_ref() {
                 return r.clone();
             }
-            if self.clock.now() >= deadline {
+            if cancel.is_canceled() || self.clock.now() >= deadline {
                 return Err(RunError::Canceled);
             }
             done = s.cv.wait_timeout(done, self.cfg.poll).expect("lock").0;
@@ -208,6 +266,7 @@ impl LocalClient {
 
     /// Put the request in the store, wait for the response, and open it. Also the request's
     /// `expires_at`, once there is a request.
+    #[allow(clippy::too_many_arguments)]
     fn ask(
         &self,
         manifest: &Manifest,
@@ -216,6 +275,7 @@ impl LocalClient {
         mechanism: Mechanism,
         input: Vec<u8>,
         ctx: RequestContext,
+        shared: &Shared,
     ) -> (RunResult, Option<u64>) {
         let store = &*self.store;
         if let Err(e) = store::sweep(store, &self.waiters, self.clock.now()) {
@@ -236,7 +296,7 @@ impl LocalClient {
         };
         let expires_at = Some(p.request.fields.expires_at);
         let req_id = p.request.fields.req_id;
-        let result = self.send_and_wait(manifest, key, p);
+        let result = self.send_and_wait(manifest, key, p, shared);
         self.waiters.release(req_id);
         (result, expires_at)
     }
@@ -247,6 +307,7 @@ impl LocalClient {
         manifest: &Manifest,
         key: &ManifestKey,
         p: operation::Pending,
+        shared: &Shared,
     ) -> RunResult {
         let store = &*self.store;
         let req_id = p.request.fields.req_id;
@@ -281,6 +342,12 @@ impl LocalClient {
                 Ok(Some(r)) => break r,
                 Ok(None) => {}
                 Err(e) => return Err(fail("reading the response", e)),
+            }
+            if shared.abandoned() {
+                self.log
+                    .info(&format!("request {}: its caller has gone; withdrawn", p.id));
+                let _ = delete_record(store, req_id);
+                return Err(RunError::Canceled);
             }
             let t = self.clock.now();
             if t >= p.deadline {

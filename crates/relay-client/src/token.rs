@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::keychain::KeychainAlgorithm;
-use crate::local::{Events, LocalClient, LocalConfig};
+use crate::local::{Cancel, Events, LocalClient, LocalConfig};
 use crate::operation::{self, RunError};
 use crate::relay::RelayClient;
 use crate::{Clock, Log};
@@ -400,6 +400,19 @@ impl KeychainToken {
         alg: KeychainAlgorithm,
         data: &[u8],
     ) -> Result<Zeroizing<Vec<u8>>, TokenError> {
+        self.run_until(fingerprint, alg, data, &Cancel::new())
+    }
+
+    /// [`Self::run`], given up on the local route once `cancel` is set (the caller's token
+    /// session has ended): see [`LocalClient::run_until`]. On the relay route the request is
+    /// already at the relay, which has no liveness, so the call waits as before.
+    pub fn run_until(
+        &self,
+        fingerprint: &str,
+        alg: KeychainAlgorithm,
+        data: &[u8],
+        cancel: &Cancel,
+    ) -> Result<Zeroizing<Vec<u8>>, TokenError> {
         let m = self.manifest().map_err(|e| {
             self.log.error(&e);
             TokenError::Communication
@@ -431,7 +444,8 @@ impl KeychainToken {
             consumer: CONSUMER.into(),
         };
         let result = if self.is_local(&fp) {
-            self.local.run(&m, &key, op, mechanism, input, ctx)
+            self.local
+                .run_until(&m, &key, op, mechanism, input, ctx, cancel)
         } else {
             operation::run(
                 &self.relay,

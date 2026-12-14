@@ -325,16 +325,37 @@ impl KeychainExtension {
         self.token.supports(&object_id, alg.into())
     }
 
-    /// Sign, decrypt or exchange a key: blocks until the approval, a denial or the request's
-    /// expiry. The result is in `alg`'s format and goes straight back to CryptoTokenKit.
+    /// Sign, decrypt or exchange a key: blocks until the approval, a denial, the request's
+    /// expiry, or (on the local route) `cancel`. The result is in `alg`'s format and goes
+    /// straight back to CryptoTokenKit.
     pub fn run(
         &self,
         object_id: String,
         alg: KeychainAlg,
         data: Vec<u8>,
+        cancel: Arc<KeychainCancel>,
     ) -> Result<Vec<u8>, KeychainError> {
-        let r = self.token.run(&object_id, alg.into(), &data)?;
+        let r = self
+            .token
+            .run_until(&object_id, alg.into(), &data, &cancel.0)?;
         Ok(r.to_vec())
+    }
+}
+
+/// One per token session: set when CryptoTokenKit ends the session, so a local request its
+/// caller no longer waits for is withdrawn before the card is used.
+#[derive(uniffi::Object, Default)]
+pub struct KeychainCancel(relay_client::local::Cancel);
+
+#[uniffi::export]
+impl KeychainCancel {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn cancel(&self) {
+        self.0.cancel();
     }
 }
 
