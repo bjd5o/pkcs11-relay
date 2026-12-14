@@ -40,6 +40,8 @@
 			</array>
 		</dict>
 	</array>
+	<key>RelayAppKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>RelayKeychainGroup</key>
 	<string>$(RELAY_KEYCHAIN_GROUP)</string>
 	<key>RelayTokenClassID</key>

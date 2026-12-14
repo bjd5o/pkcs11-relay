@@ -42,6 +42,38 @@ final class KeychainTests: XCTestCase {
         XCTAssertNil(try items.read(name: "a.request"))
     }
 
+    /// The app's own key items (EnclaveKey's `Keychain`) stay out of the group it shares with
+    /// the extension, though that group comes first in keychain-access-groups.
+    func testAppKeyItemsStayOutOfTheSharedGroup() throws {
+        try skipWithoutGroup()
+        let own = Keychain.accessGroup
+        XCTAssertFalse(own.isEmpty, "RelayAppKeychainGroup missing from Info.plist")
+        XCTAssertNotEqual(own, KeychainShare.accessGroup)
+        let account = "test-\(UUID().uuidString)"
+        defer { Keychain.delete(account: account) }
+        try Keychain.write(account: account, data: Data([7]))
+        XCTAssertEqual(try Keychain.read(account: account), Data([7]))
+
+        // Search every group the app holds, and check where the item landed.
+        var out: AnyObject?
+        let any: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "relay-approver",
+            kSecAttrAccount as String: account,
+            kSecUseDataProtectionKeychain as String: true,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        XCTAssertEqual(SecItemCopyMatching(any as CFDictionary, &out), errSecSuccess)
+        let groups = (out as? [[String: Any]] ?? []).compactMap { $0[kSecAttrAccessGroup as String] as? String }
+        XCTAssertEqual(groups, [own])
+
+        var shared = any
+        shared[kSecAttrAccessGroup as String] = KeychainShare.accessGroup
+        shared.removeValue(forKey: kSecMatchLimit as String)
+        XCTAssertEqual(SecItemCopyMatching(shared as CFDictionary, &out), errSecItemNotFound)
+    }
+
     func testLivenessStateRoundTrips() throws {
         let l = DarwinLiveness()
         let name = "pkcs11-relay.keychain.alive.test-\(UUID().uuidString)"

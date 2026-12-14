@@ -240,19 +240,38 @@ func evaluateBiometrics(reason: String) async throws -> LAContext? {
 }
 
 /// The key blobs (Secure Enclave-encrypted on devices) in the data-protection keychain,
-/// this device only.
+/// this device only, in the app's own access group. Every call names that group: the app also
+/// holds the group it shares with its keychain extension, which comes first in
+/// `keychain-access-groups`, and an item added without a group would land there, readable by
+/// the extension.
 enum Keychain {
     private static let service = "relay-approver"
 
-    static func read(account: String) throws -> Data? {
-        var out: AnyObject?
-        let q: [String: Any] = [
+    /// `$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)`, from Info.plist.
+    static var accessGroup: String {
+        Bundle.main.object(forInfoDictionaryKey: "RelayAppKeychainGroup") as? String ?? ""
+    }
+
+    private static func base(_ account: String) throws -> [String: Any] {
+        let group = accessGroup
+        // Never fall back to the default group, which is the shared one.
+        guard !group.isEmpty, group != KeychainShare.accessGroup else {
+            throw EnclaveKeyError.keychain(errSecMissingEntitlement)
+        }
+        return [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecAttrAccessGroup as String: group,
             kSecUseDataProtectionKeychain as String: true,
-            kSecReturnData as String: true,
+            kSecAttrSynchronizable as String: false,
         ]
+    }
+
+    static func read(account: String) throws -> Data? {
+        var out: AnyObject?
+        var q = try base(account)
+        q[kSecReturnData as String] = true
         let s = SecItemCopyMatching(q as CFDictionary, &out)
         if s == errSecItemNotFound { return nil }
         guard s == errSecSuccess else { throw EnclaveKeyError.keychain(s) }
@@ -260,25 +279,15 @@ enum Keychain {
     }
 
     static func write(account: String, data: Data) throws {
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecUseDataProtectionKeychain as String: true,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            kSecValueData as String: data,
-        ]
+        var q = try base(account)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        q[kSecValueData as String] = data
         let s = SecItemAdd(q as CFDictionary, nil)
         guard s == errSecSuccess else { throw EnclaveKeyError.keychain(s) }
     }
 
     static func delete(account: String) {
-        let q: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecUseDataProtectionKeychain as String: true,
-        ]
+        guard let q = try? base(account) else { return }
         SecItemDelete(q as CFDictionary)
     }
 }
