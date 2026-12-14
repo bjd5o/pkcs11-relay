@@ -103,7 +103,7 @@ D=$G/ssh; mkdir -p "$D" && cd "$D"
 ssh-keygen -w /usr/lib/ssh-keychain.dylib -K          # empty PIN; writes id_ecdsa_sk_rk* files
 ls id_ecdsa_sk_rk*.pub                                # hw-auth, as sk-ecdsa-sha2-nistp256@openssh.com
 ssh-keygen -q -t ed25519 -N '' -f host_key
-cat id_ecdsa_sk_rk*.pub > authorized_keys
+printf 'no-touch-required %s\n' "$(cat id_ecdsa_sk_rk_hw-auth.pub)" > authorized_keys   # -K exports every token's EC keys
 cat > sshd_config <<EOF
 Port 2222
 ListenAddress 127.0.0.1
@@ -116,7 +116,7 @@ UsePAM no
 StrictModes no
 EOF
 /usr/sbin/sshd -D -e -f "$D/sshd_config" &
-K=$(ls id_ecdsa_sk_rk* | grep -v '\.pub$' | head -1)
+K=id_ecdsa_sk_rk_hw-auth
 ssh -p 2222 -o SecurityKeyProvider=/usr/lib/ssh-keychain.dylib -o IdentitiesOnly=yes \
   -o IdentityAgent=none -i "$K" -o UserKnownHostsFile="$D/known_hosts" \
   -o StrictHostKeyChecking=accept-new 127.0.0.1 echo logged-in
@@ -126,7 +126,7 @@ ssh -p 2222 -o SecurityKeyProvider=/usr/lib/ssh-keychain.dylib -o IdentitiesOnly
 2. Run the same `ssh` again and **deny** it on the phone. `ssh` must fail with "Permission denied", not log in.
 3. Stop the server with `kill $(cat sshd.pid)`.
 
-If `sshd` refuses the first login over user presence (an sk key's "touch" flag), add `no-touch-required ` at the start of the line in `authorized_keys`, retry, and record it.
+`no-touch-required` is needed: the relay key has no touch, and `ssh` still sets the sk "touch" flag. Unplug any YubiKey from the Mac first: its own PIV token holds the same `hw-auth` key and would sign without the relay.
 
 Record:
 - the key's line in `authorized_keys` (the public key only);
