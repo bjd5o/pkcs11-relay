@@ -111,10 +111,7 @@ struct ApprovalView: View {
                 }
                 .accessibilityIdentifier("approve")
                 .disabled(pin.count < 6 || model.status?.pinFailed == true)
-                if model.status?.pinFailed == true {
-                    Text("The last PIN was rejected. Retry it from Status when you are sure.")
-                        .foregroundStyle(.red)
-                }
+                PinLatchNotice()
                 Button("Deny", role: .destructive) {
                     Task { await model.deny(request); dismiss() }
                 }

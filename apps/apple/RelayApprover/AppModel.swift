@@ -394,11 +394,25 @@ final class AppModel: ObservableObject {
     private func run(_ what: String, _ body: () async throws -> Void) async {
         busy = what
         defer { busy = nil }
-        do { try await body() } catch { show(error) }
+        do { try await body() } catch {
+            show(error)
+            // A card failure may have stopped card operations (a wrong PIN): show it at once.
+            refresh()
+        }
     }
 
     private func show(_ e: Error) {
-        if let e = e as? RelayError { error = "\(e)" } else { error = e.localizedDescription }
+        guard let e = e as? RelayError else { error = e.localizedDescription; return }
+        switch e {
+        case .PinRejected(let retries):
+            error = "Wrong PIN. The YubiKey has \(retries) \(retries == 1 ? "try" : "tries") left."
+        case .PinLatched(let retries):
+            error = pinLatchText(retries)
+        case .PinBlocked:
+            error = pinLatchText(0)
+        default:
+            error = "\(e)"
+        }
     }
 
     /// relay-ffi calls block on the network or the card: never on the main thread.

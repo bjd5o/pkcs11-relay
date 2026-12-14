@@ -104,6 +104,7 @@ fn fixture() -> Fx {
             skew_secs: 60,
             renew_attestation: false,
             rate_limit: Some(relay_approver::RateLimit::default()),
+            pin_latch_at: relay_approver::PIN_LATCH_LAST_TRY,
         },
         manifest.clone(),
         Arc::new(SoftwareKey::generate_dual()),

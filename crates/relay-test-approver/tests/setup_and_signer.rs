@@ -135,6 +135,7 @@ fn setup_links_admit_devices_once_and_a_revoked_signer_stops_service() {
             skew_secs: 60,
             renew_attestation: true,
             rate_limit: Some(RateLimit::default()),
+            pin_latch_at: relay_approver::PIN_LATCH_LAST_TRY,
         },
         manifest,
         device,

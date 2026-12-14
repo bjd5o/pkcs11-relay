@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use relay_approver::{
-    ApproverError, Checked, Engine, EngineConfig, PairingView, PendingRequest, RateLimit,
+    Approval, ApproverError, Checked, Engine, EngineConfig, PairingView, PendingRequest, RateLimit,
 };
 use relay_core::manifest::{DraftKey, ManifestDraft};
 use relay_core::piv::{PivError, Slot};
@@ -38,7 +38,13 @@ fn fixture(window: u64) -> Fx {
 }
 
 fn fixture_with_grant(window: u64, grant_window: u64) -> Fx {
-    fixture_with(window, grant_window, Some(RateLimit::default()), false)
+    fixture_with(
+        window,
+        grant_window,
+        Some(RateLimit::default()),
+        false,
+        relay_approver::PIN_LATCH_LAST_TRY,
+    )
 }
 
 /// `sign_accepts_digest` sets `accepts_digest` on the `sign` key.
@@ -47,6 +53,7 @@ fn fixture_with(
     grant_window: u64,
     rate_limit: Option<RateLimit>,
     sign_accepts_digest: bool,
+    pin_latch_at: u8,
 ) -> Fx {
     let mut card = SoftCard::new(PIN);
     let attest = card.generate(slot(0x95), Algorithm::P256);
@@ -87,6 +94,7 @@ fn fixture_with(
             skew_secs: 60,
             renew_attestation: true,
             rate_limit,
+            pin_latch_at,
         },
         manifest.clone(),
         Arc::new(SoftwareKey::generate_dual()),
@@ -244,47 +252,110 @@ fn denial_and_failed_checks_are_signed_denials() {
     ));
 }
 
+/// Approve a fresh request with `pin`.
+fn approve_with(f: &mut Fx, pin: &[u8], at: u64) -> (Approval, Vec<u8>, ReplyKey) {
+    let (req, reply) = f.request("sign", at);
+    let p = f.show(&req, at);
+    let a = f.engine.approve(&p, &mut f.card, pin, at).unwrap();
+    (a, req, reply)
+}
+
 #[test]
-fn wrong_pin_stops_card_operations_until_cleared() {
+fn a_wrong_pin_stops_card_operations_only_at_the_last_try() {
     let mut f = fixture(86_400);
-    let (req, reply) = f.request("sign", NOW + 5);
-    let p = f.show(&req, NOW + 5);
-    let retries = f.card.pin_retries();
-    let a = f
-        .engine
-        .approve(&p, &mut f.card, b"000000", NOW + 5)
-        .unwrap();
+    assert_eq!(f.card.pin_retries(), 3);
+
+    // First wrong PIN: a signed error, 2 tries left, and nothing stops.
+    let (a, req, reply) = approve_with(&mut f, b"000000", NOW + 5);
     assert!(!a.approved);
-    assert!(matches!(a.card_error, Some(PivError::WrongPin { .. })));
+    assert_eq!(a.card_error, Some(PivError::WrongPin { retries: 2 }));
     assert!(matches!(
         f.outcome(&a.response, &req, NOW + 5, reply),
         Outcome::Error(Some(Reason::WrongPin))
     ));
-    assert_eq!(f.card.pin_retries(), retries - 1);
-    assert!(f.engine.pin_failed());
+    assert!(!f.engine.pin_failed());
+    assert_eq!(f.engine.pin_latch(), None);
 
-    // No further attempt, even with the right PIN, until the person retries.
-    let (req, _) = f.request("sign", NOW + 6);
-    let p = f.show(&req, NOW + 6);
+    // Second wrong PIN, typed for the next approval: 1 try left, and card operations stop.
+    let (a, _, _) = approve_with(&mut f, b"000000", NOW + 6);
+    assert_eq!(a.card_error, Some(PivError::WrongPin { retries: 1 }));
+    assert!(f.engine.pin_failed());
+    assert_eq!(f.engine.pin_latch(), Some(1));
+
+    // No further attempt, even with the right PIN, until the person allows one.
     let sessions = f.card.sessions;
-    let a = f.engine.approve(&p, &mut f.card, PIN, NOW + 6).unwrap();
+    let (a, req, reply) = approve_with(&mut f, PIN, NOW + 7);
     assert!(!a.approved);
+    assert_eq!(a.card_error, Some(PivError::WrongPin { retries: 1 }));
+    assert!(matches!(
+        f.outcome(&a.response, &req, NOW + 7, reply),
+        Outcome::Error(Some(Reason::WrongPin))
+    ));
     assert_eq!(f.card.sessions, sessions, "the card was not touched");
-    assert_eq!(f.card.pin_retries(), retries - 1);
+    assert_eq!(f.card.pin_retries(), 1);
     assert!(matches!(
         f.engine.attest(&mut f.card, PIN, NOW, NOW + 10),
-        Err(ApproverError::PinRejected { .. })
+        Err(ApproverError::PinLatched { retries: 1 })
     ));
 
     f.engine.clear_pin_failure();
-    let (req, _) = f.request("sign", NOW + 7);
-    let p = f.show(&req, NOW + 7);
-    assert!(
-        f.engine
-            .approve(&p, &mut f.card, PIN, NOW + 7)
-            .unwrap()
-            .approved
+    let (a, _, _) = approve_with(&mut f, PIN, NOW + 8);
+    assert!(a.approved);
+    assert_eq!(f.card.pin_retries(), 3, "the right PIN resets the count");
+}
+
+#[test]
+fn a_right_pin_after_one_wrong_one_just_works() {
+    let mut f = fixture(86_400);
+    let (a, _, _) = approve_with(&mut f, b"000000", NOW + 5);
+    assert_eq!(a.card_error, Some(PivError::WrongPin { retries: 2 }));
+    let (a, _, _) = approve_with(&mut f, PIN, NOW + 6);
+    assert!(a.approved);
+    assert_eq!(f.card.pin_retries(), 3);
+    assert!(!f.engine.pin_failed());
+}
+
+#[test]
+fn a_blocked_pin_stops_card_operations_as_blocked() {
+    let mut f = fixture(86_400);
+    approve_with(&mut f, b"000000", NOW + 5);
+    approve_with(&mut f, b"000000", NOW + 6);
+    f.engine.clear_pin_failure();
+    let (a, req, reply) = approve_with(&mut f, b"000000", NOW + 7);
+    assert_eq!(a.card_error, Some(PivError::PinBlocked));
+    assert!(matches!(
+        f.outcome(&a.response, &req, NOW + 7, reply),
+        Outcome::Error(Some(Reason::PinBlocked))
+    ));
+    assert_eq!(f.engine.pin_latch(), Some(0));
+
+    let sessions = f.card.sessions;
+    let (a, _, _) = approve_with(&mut f, PIN, NOW + 8);
+    assert_eq!(a.card_error, Some(PivError::PinBlocked));
+    assert_eq!(f.card.sessions, sessions, "the card was not touched");
+    assert!(matches!(
+        f.engine.attest(&mut f.card, PIN, NOW, NOW + 10),
+        Err(ApproverError::PinBlocked)
+    ));
+}
+
+#[test]
+fn the_test_approver_setting_stops_after_any_wrong_pin() {
+    let mut f = fixture_with(
+        86_400,
+        7 * 86_400,
+        Some(RateLimit::default()),
+        false,
+        relay_approver::PIN_LATCH_ANY,
     );
+    let (a, _, _) = approve_with(&mut f, b"000000", NOW + 5);
+    assert_eq!(a.card_error, Some(PivError::WrongPin { retries: 2 }));
+    assert_eq!(f.engine.pin_latch(), Some(2));
+    let sessions = f.card.sessions;
+    let (a, _, _) = approve_with(&mut f, PIN, NOW + 6);
+    assert!(!a.approved);
+    assert_eq!(f.card.sessions, sessions, "the card was not touched");
+    assert_eq!(f.card.pin_retries(), 2);
 }
 
 #[test]
@@ -552,6 +623,7 @@ fn discovery_reports_an_attest_key_attested_on_another_card() {
             skew_secs: 60,
             renew_attestation: true,
             rate_limit: Some(RateLimit::default()),
+            pin_latch_at: relay_approver::PIN_LATCH_LAST_TRY,
         },
         manifest,
         Arc::new(SoftwareKey::generate_dual()),
@@ -718,6 +790,7 @@ fn a_new_device_accepts_an_existing_client_with_its_first_approval() {
             skew_secs: 60,
             renew_attestation: true,
             rate_limit: Some(RateLimit::default()),
+            pin_latch_at: relay_approver::PIN_LATCH_LAST_TRY,
         },
         f.manifest.clone(),
         Arc::new(SoftwareKey::generate_dual()),
@@ -1018,7 +1091,13 @@ fn requests_that_fail_other_checks_do_not_count() {
 
 #[test]
 fn without_a_rate_limit_nothing_is_refused() {
-    let f = fixture_with(86_400, 7 * 86_400, None, false);
+    let f = fixture_with(
+        86_400,
+        7 * 86_400,
+        None,
+        false,
+        relay_approver::PIN_LATCH_LAST_TRY,
+    );
     for _ in 0..12 {
         f.show(&f.request("sign", NOW + 5).0, NOW + 5);
     }
@@ -1031,7 +1110,13 @@ fn without_a_rate_limit_nothing_is_refused() {
 fn digests_on_sign_keys_need_accepts_digest() {
     let digest = [0x5a_u8; 32];
 
-    let f = fixture_with(86_400, 7 * 86_400, None, false);
+    let f = fixture_with(
+        86_400,
+        7 * 86_400,
+        None,
+        false,
+        relay_approver::PIN_LATCH_LAST_TRY,
+    );
     let (req, reply) = f.forged("sign", NOW + 5, Mechanism::Ecdsa, &digest);
     let r = refused(&f, &req, NOW + 5);
     assert_eq!(r.reason(), Reason::Policy);
@@ -1042,7 +1127,13 @@ fn digests_on_sign_keys_need_accepts_digest() {
         Outcome::Denied(Some(Reason::Policy))
     ));
 
-    let mut f = fixture_with(86_400, 7 * 86_400, None, true);
+    let mut f = fixture_with(
+        86_400,
+        7 * 86_400,
+        None,
+        true,
+        relay_approver::PIN_LATCH_LAST_TRY,
+    );
     let (req, reply) = f.forged("sign", NOW + 5, Mechanism::Ecdsa, &digest);
     let p = f.show(&req, NOW + 5);
     let d = p.view.digest.as_ref().expect("the view carries the digest");

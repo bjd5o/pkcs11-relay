@@ -52,8 +52,12 @@ pub enum RelayError {
     NotEnrolled,
     #[error("the YubiKey holds no attest key from the manifest: {detail}")]
     NoAttestKey { detail: String },
-    #[error("wrong PIN, {retries} tries left; no further attempt until you retry")]
+    #[error("wrong PIN, {retries} tries left")]
     PinRejected { retries: u8 },
+    /// An earlier wrong PIN left the YubiKey its last try: nothing is tried until the person
+    /// allows it on Status (`clear_pin_failure`).
+    #[error("an earlier PIN was rejected and the YubiKey has {retries} tries left; allow another try on Status when you're sure of the PIN")]
+    PinLatched { retries: u8 },
     #[error("PIN blocked")]
     PinBlocked,
     #[error("YubiKey: {message}")]
@@ -83,6 +87,7 @@ impl From<ApproverError> for RelayError {
             ApproverError::NotEnrolled => RelayError::NotEnrolled,
             ApproverError::NoAttestKey(detail) => RelayError::NoAttestKey { detail },
             ApproverError::PinRejected { retries } => RelayError::PinRejected { retries },
+            ApproverError::PinLatched { retries } => RelayError::PinLatched { retries },
             ApproverError::PinBlocked => RelayError::PinBlocked,
             ApproverError::Card(e) => RelayError::Card {
                 message: e.to_string(),
@@ -287,7 +292,10 @@ pub struct Status {
     pub max_client_grant_window_secs: u64,
     pub attestation: Option<AttestationStatus>,
     pub keys: Vec<KeyInfo>,
+    /// Card operations are stopped after a wrong PIN (see `pin_tries_left`).
     pub pin_failed: bool,
+    /// While `pin_failed`: the tries the YubiKey had left (0: the PIN is blocked).
+    pub pin_tries_left: Option<u8>,
 }
 
 /// The approval screen for one request. Everything here comes from the core's checks; the
@@ -667,6 +675,7 @@ impl Approver {
                 skew_secs: config.skew_secs,
                 renew_attestation: true,
                 rate_limit: Some(RateLimit::default()),
+                pin_latch_at: relay_approver::PIN_LATCH_LAST_TRY,
             },
             manifest,
             device,
@@ -754,6 +763,7 @@ impl Approver {
                 .map(|k| key_info(k, None))
                 .collect(),
             pin_failed: self.engine.pin_failed(),
+            pin_tries_left: self.engine.pin_latch(),
         }
     }
 

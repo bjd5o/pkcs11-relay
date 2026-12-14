@@ -22,7 +22,6 @@ pub mod setup;
 pub use rate::RateLimit;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -57,8 +56,14 @@ pub enum ApproverError {
     /// The detail says what the last discovery read, for diagnosis.
     #[error("the card holds no manifest attest key ({0})")]
     NoAttestKey(String),
-    #[error("PIN rejected ({retries} tries left); no further attempt is made automatically")]
+    #[error("PIN rejected ({retries} tries left)")]
     PinRejected { retries: u8 },
+    /// An earlier wrong PIN left the card few enough tries that no card operation runs until
+    /// the person allows one ([`Engine::clear_pin_failure`]).
+    #[error(
+        "an earlier PIN was rejected ({retries} tries left); nothing is tried until you allow it"
+    )]
+    PinLatched { retries: u8 },
     #[error("PIN blocked")]
     PinBlocked,
     #[error("card: {0}")]
@@ -109,7 +114,17 @@ pub struct EngineConfig {
     /// The per-client rate limit; the apps use [`RateLimit::default`]. `None` only for the
     /// headless test approver, whose gates send more than ten requests a minute.
     pub rate_limit: Option<RateLimit>,
+    /// A wrong PIN that leaves the card this many tries or fewer stops card operations until
+    /// the person allows another ([`Engine::clear_pin_failure`]). The apps use
+    /// [`PIN_LATCH_LAST_TRY`]; the headless test approver, [`PIN_LATCH_ANY`] (it stops after
+    /// one wrong PIN, CLAUDE.md hardware safety).
+    pub pin_latch_at: u8,
 }
+
+/// Stop card operations once a wrong PIN leaves the card its last try (or none).
+pub const PIN_LATCH_LAST_TRY: u8 = 1;
+/// Stop card operations after any wrong PIN.
+pub const PIN_LATCH_ANY: u8 = u8::MAX;
 
 /// The current attestation's window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,8 +316,9 @@ pub struct Engine {
     replay: Mutex<ReplayCache>,
     /// Per-client counts for the rate limit.
     rate: Mutex<rate::RateState>,
-    /// Set after a rejected PIN: no card operation until the person retries explicitly.
-    pin_failed: AtomicBool,
+    /// Set when a rejected PIN leaves the card with one try or none: no card operation until
+    /// the person allows one explicitly. Holds the tries left (0: blocked).
+    pin_latch: Mutex<Option<u8>>,
     /// What the last discovery read: slots, fingerprints, errors. Public data only.
     last_discovery: Mutex<String>,
 }
@@ -318,7 +334,7 @@ impl Engine {
             attestation: Mutex::new(None),
             replay: Mutex::new(ReplayCache::new(REPLAY_TTL_SECS)),
             rate: Mutex::new(rate::RateState::default()),
-            pin_failed: AtomicBool::new(false),
+            pin_latch: Mutex::new(None),
             last_discovery: Mutex::new("no discovery yet".into()),
         }
     }
@@ -343,18 +359,39 @@ impl Engine {
 
     /// Whether a rejected PIN has stopped card operations.
     pub fn pin_failed(&self) -> bool {
-        self.pin_failed.load(Ordering::SeqCst)
+        self.pin_latch().is_some()
+    }
+
+    /// The tries the card had left when card operations stopped (0: the PIN is blocked), or
+    /// `None` while they run.
+    pub fn pin_latch(&self) -> Option<u8> {
+        *self.pin_latch.lock().expect("lock")
     }
 
     /// The person chose to try again: allow one more PIN attempt.
     pub fn clear_pin_failure(&self) {
-        self.pin_failed.store(false, Ordering::SeqCst);
+        *self.pin_latch.lock().expect("lock") = None;
     }
 
+    /// A wrong PIN stops card operations once the card has [`EngineConfig::pin_latch_at`]
+    /// tries left or fewer, so (in the apps) the last try is always the person's explicit
+    /// choice. With more left, the next approval may try again with the PIN typed for it;
+    /// nothing is ever retried on its own.
     fn note_pin(&self, e: &PivError) {
-        if matches!(e, PivError::WrongPin { .. } | PivError::PinBlocked) {
-            self.pin_failed.store(true, Ordering::SeqCst);
-        }
+        let left = match e {
+            PivError::WrongPin { retries } if *retries <= self.cfg.pin_latch_at => *retries,
+            PivError::PinBlocked => 0,
+            _ => return,
+        };
+        *self.pin_latch.lock().expect("lock") = Some(left);
+    }
+
+    /// The error for an operation refused by the latch.
+    fn latched(&self) -> Option<ApproverError> {
+        self.pin_latch().map(|left| match left {
+            0 => ApproverError::PinBlocked,
+            retries => ApproverError::PinLatched { retries },
+        })
     }
 
     /// Read every slot's certificate (one card session, no PIN) and keep the keys the manifest
@@ -564,8 +601,8 @@ impl Engine {
         not_before: u64,
         not_after: u64,
     ) -> Result<Vec<u8>> {
-        if self.pin_failed() {
-            return Err(ApproverError::PinRejected { retries: 0 });
+        if let Some(e) = self.latched() {
+            return Err(e);
         }
         let (slot, st) = self.unsigned_attestation(not_before, not_after)?;
         let signed = piv::in_session(card, |c| {
@@ -828,8 +865,8 @@ impl Engine {
     /// The person approved it and typed `pin`. One card session: `SELECT`, one `VERIFY`, the
     /// operation, and the renewal signature when renewal is due; then the result is sealed to
     /// the client's reply key and the response signed. A card failure (wrong PIN, card gone)
-    /// becomes a signed error response; after a rejected PIN no card operation runs until
-    /// [`clear_pin_failure`](Self::clear_pin_failure).
+    /// becomes a signed error response; once a rejected PIN leaves the card one try or none,
+    /// no card operation runs until [`clear_pin_failure`](Self::clear_pin_failure).
     pub fn approve(
         &self,
         p: &PendingRequest,
@@ -866,14 +903,14 @@ impl Engine {
             renewed_grant: None,
             grant_renewal_error: None,
         };
-        if self.pin_failed() {
-            out.card_error = Some(PivError::WrongPin { retries: 0 });
-            out.response = self.sign_response(UnsignedResponse::error(
-                req,
-                Some(Reason::WrongPin),
-                &att,
-                now,
-            ))?;
+        if let Some(left) = self.pin_latch() {
+            let e = match left {
+                0 => PivError::PinBlocked,
+                _ => PivError::WrongPin { retries: left },
+            };
+            out.response =
+                self.sign_response(UnsignedResponse::error(req, Some(e.reason()), &att, now))?;
+            out.card_error = Some(e);
             return Ok(out);
         }
         let renewal = if self.cfg.renew_attestation && self.renewal_due(now) {
@@ -1287,8 +1324,8 @@ impl Engine {
         pin: &[u8],
         f: impl FnOnce(&mut dyn CardTransport) -> std::result::Result<T, PivError>,
     ) -> Result<T> {
-        if self.pin_failed() {
-            return Err(ApproverError::PinRejected { retries: 0 });
+        if let Some(e) = self.latched() {
+            return Err(e);
         }
         let mut f = Some(f);
         Ok(piv::in_session(card, |c| {

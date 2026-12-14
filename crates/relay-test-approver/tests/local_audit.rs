@@ -145,6 +145,7 @@ impl Env {
                 skew_secs: 60,
                 renew_attestation: false,
                 rate_limit: Some(RateLimit::default()),
+                pin_latch_at: relay_approver::PIN_LATCH_LAST_TRY,
             },
             self.manifest.clone(),
             device,

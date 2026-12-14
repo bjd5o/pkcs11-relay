@@ -84,6 +84,7 @@ struct PairingView: View {
                 .accessibilityIdentifier("approve-pairing")
                 .disabled(chosen.isEmpty || pin.count < 6 || model.status?.pinFailed == true
                     || pairing.ownKeychain == false)
+                PinLatchNotice()
             } footer: {
                 Text("Your YubiKey signs this client's grant, so the other approvers can answer it too.")
             }

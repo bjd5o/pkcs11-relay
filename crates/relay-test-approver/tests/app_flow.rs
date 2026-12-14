@@ -109,6 +109,7 @@ fn app_path_with_a_separate_auth_key() {
             skew_secs: 60,
             renew_attestation: true,
             rate_limit: Some(RateLimit::default()),
+            pin_latch_at: relay_approver::PIN_LATCH_LAST_TRY,
         },
         manifest.clone(),
         device.clone(),

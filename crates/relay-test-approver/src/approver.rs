@@ -148,7 +148,9 @@ fn load_or_create_device_key(dir: &Path) -> Result<SoftwareKey, String> {
 
 fn fatal_if_pin(e: ApproverError) -> String {
     match e {
-        ApproverError::PinRejected { .. } | ApproverError::PinBlocked => {
+        ApproverError::PinRejected { .. }
+        | ApproverError::PinLatched { .. }
+        | ApproverError::PinBlocked => {
             format!("{FATAL}PIN for attestation: {e}")
         }
         e => e.to_string(),
@@ -207,6 +209,7 @@ impl Approver {
                 // The stale fixture must stay stale.
                 renew_attestation: !behavior.expired_attestation,
                 rate_limit: cfg.rate_limit.then(RateLimit::default),
+                pin_latch_at: relay_approver::PIN_LATCH_ANY,
             },
             manifest,
             device_key.clone() as Arc<dyn DeviceSigner>,
