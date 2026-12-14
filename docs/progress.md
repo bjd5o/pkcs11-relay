@@ -189,14 +189,27 @@ Found during the gates; out of scope for the MVP.
     - the app's unit tests run on the Mac: `TEST_HOST` set for macOS, a `RelayApproverUnitTests` scheme without the iOS-only UI tests, and `tests/apple-unit.sh` (simulator and unsigned Mac) in CI's `apple-e2e` job.
 
     The same gates pass.
-  - [ ] Step 8, the device gate: prepared (2026-12-13), not run.
-    - `docs/keychain-gate.md`: the runbook, with setup, the six checks, and what to record. Check 5c (phone off the local network) is skipped (Brian, 2026-12-13): it needs a relay reachable from outside the LAN.
-    - `KeychainCaller` (iOS, iPadOS, macOS; not shipped): a stand-in app that finds the token's keys through the keychain, runs ECDSA (message or digest), RSA PKCS#1 v1.5, RSA-OAEP decrypt or ECDH, now or after a delay, and checks each result itself.
-    - Found while preparing: another device approving the Mac's keychain pairing had no code to compare. `pair_keychain` now returns it, and the app's Keychain section shows it until the pairing is approved; the Rust test checks it matches the phone's.
-    - The gate relay in git-ignored `gate-m5/ctk/`: a copy of the PQ gate relay, with an empty database, the manifest re-signed as version 6 with the throwaway signer, and a new certificate for the Mac's current address. It ran over localhost; reaching it over the LAN waits on macOS's firewall prompt for `relay-server`.
-    - The `ssh` harness (a user-run `sshd` on loopback) was tested with an ordinary key.
-    - The simulator test now names this app's token in its lookup. A stale build with another bundle prefix had published the same labels, and the test signed with its key. The test also leaves the system's token access prompt to XCUITest's interruption handler.
-    - Signed with Brian's team, the Mac unit tests pass 6 of 7: the keychain-group tests run, and the token extension is registered on the Mac.
+  - [ ] Step 8, the device gate: run 2026-12-14 on the iPhone and the Mac (the iPad wasn't available). Checks 1, 2, 3 (on the iPhone), 5a, 5b and 6 pass; **check 4 fails**; 5c is skipped.
+    - Setup: the relay restarted once, to fix its push topic (below). The Mac was set up again as `mac-ctk2`, not enrolled, after its first setup used a card over USB to approve its own keychain pairing. That made its keys local, and check 2 tests the relay route.
+    - 1, iPhone, NFC, local sign: pass on the second try. The first try's approval ended in `card_absent` (the NFC session dropped), which the caller got as `TKError` -2 (`communicationError`) after 27 s, as designed.
+    - 2, Mac, relay route, `ssh`: pass. Approved on the iPhone: logged in, about 71 s from request to response. Denied: "Permission denied (publickey)". The key line in `authorized_keys` needed `no-touch-required`. `ssh-keygen -K` exported 13 keys (every token's EC keys, an attached YubiKey's own PIV token included), so the runbook's `head -1` chose the wrong one; use `id_ecdsa_sk_rk_hw-auth`.
+    - 3, decrypt: pass on the **iPhone** over NFC ("plaintext matches"). USB-C on the iPad is not run.
+    - 4, liveness when the caller dies: **fail.** KeychainCaller was killed mid-wait; the request stayed listed, the NFC prompt came, and the operation ran (logged approved, 19:05:41). Liveness tracks the extension, and the extension stays alive, blocked in its sign call, after its caller dies. To try: end the wait from `TKTokenDelegate.token(_:terminateSession:)`, if iOS calls it when the caller dies.
+    - 5a, locked phone: pass. 5b, relay down during a local operation: pass. The queued entry was logged 6 s after the relay came back.
+    - 6, revocation: pass. After `mac-ctk2-keychain` was revoked, `ssh` failed. After `iphone-ctk-keychain` was revoked, the caller was refused and found 0 keys.
+    - Found:
+      - Push to the iPhone failed with `DeviceTokenNotForTopic`. The worktree's `Local.xcconfig` prefix is `sh.bjd.pkcs11-relay`, and the gate relay's topic was `sh.bjd.relay-approver`. Fixed in the gate config. On the local route the extension posts the notification, so only relayed requests were affected.
+      - After one wrong PIN, every card operation is refused, as intended, until "allow one more try" on Status or a relaunch. But the refusal says "0 tries left" (the card had 2), and the revoke screen doesn't point to the Status button.
+      - Earlier, before enrolment, a "corrupted objectID detected" error showed once while setting up from a link; not seen again, cause unknown.
+      - With `keychain-access-groups` set, the app's own device-key items (`EnclaveKey`'s `Keychain`, no access group named) are added to the **first** listed group, the shared one, so the extension can read them. To fix: name the app's own group on those items.
+    - Prepared 2026-12-13:
+      - `docs/keychain-gate.md`: the runbook, with setup, the six checks, and what to record. Check 5c (phone off the local network) is skipped (Brian, 2026-12-13): it needs a relay reachable from outside the LAN.
+      - `KeychainCaller` (iOS, iPadOS, macOS; not shipped): a stand-in app that finds the token's keys through the keychain, runs ECDSA (message or digest), RSA PKCS#1 v1.5, RSA-OAEP decrypt or ECDH, now or after a delay, and checks each result itself.
+      - Found while preparing: another device approving the Mac's keychain pairing had no code to compare. `pair_keychain` now returns it, and the app's Keychain section shows it until the pairing is approved; the Rust test checks it matches the phone's.
+      - The gate relay in git-ignored `gate-m5/ctk/`: a copy of the PQ gate relay, with an empty database, the manifest re-signed as version 6 with the throwaway signer, and a new certificate for the Mac's current address. It ran over localhost; reaching it over the LAN waits on macOS's firewall prompt for `relay-server`.
+      - The `ssh` harness (a user-run `sshd` on loopback) was tested with an ordinary key.
+      - The simulator test now names this app's token in its lookup. A stale build with another bundle prefix had published the same labels, and the test signed with its key. The test also leaves the system's token access prompt to XCUITest's interruption handler.
+      - Signed with Brian's team, the Mac unit tests pass 6 of 7: the keychain-group tests run, and the token extension is registered on the Mac.
 
     On Brian's Mac: clippy and `cargo test --workspace` pass; `tests/sim-e2e.sh` passes twice in a row; `tests/apple-unit.sh` passes. The Docker and macOS gates aren't affected by these changes and passed earlier today.
 
