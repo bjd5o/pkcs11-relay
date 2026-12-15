@@ -6,3 +6,6 @@ deploy/fixtures
 .git
 **/.DS_Store
 gate-m4
+gate-m5
+.claude
+**/*.p8
